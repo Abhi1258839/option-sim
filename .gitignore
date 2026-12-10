@@ -1,3 +1,4 @@
-data/*.csv
+# Only the real-data sample is excluded: its license is not confirmed for redistribution.
+data/SPY_daily_options_2022.csv
 __pycache__/
 *.pyc

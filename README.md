@@ -7,7 +7,25 @@ a strategy name so you can compare which approaches worked best.
 
 Python 3.11+, with FastAPI and uvicorn for the web server.
 
-## Run it
+## Deploy on Render
+
+The app runs on Render with the `render.yaml` in this repo. The synthetic dataset is committed, so no data upload is needed.
+
+1. Go to https://dashboard.render.com and sign in with GitHub.
+2. Click **New +**, then **Blueprint**. Pick the `option-sim` repository.
+3. Click **Apply**. Render builds and starts the app. This takes a few minutes the first time.
+4. Open the URL Render shows for the service. The banner at the top means the data is synthetic.
+
+Settings live in `render.yaml`. Environment variables you can change in the Render dashboard:
+`OPTSIM_DATASET` (`synthetic`), `OPTSIM_CASH` (`100000`), `OPTSIM_COMMISSION` (`0.65`).
+
+Notes:
+- The free plan sleeps after inactivity. The first visit after a sleep takes about a minute.
+- All visitors share one simulation. Anyone with the URL can trade in it. Add a login before sharing it widely.
+- The real-data SPY sample is not committed, so the hosted app only serves the synthetic data. To serve it, add its CSV to the repo and set `OPTSIM_DATASET=daily` after confirming its license allows that.
+
+## Run it locally (optional)
+
 
 ```bash
 pip install -r requirements.txt
