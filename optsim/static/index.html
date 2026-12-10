@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Options replay simulator</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div id="banner" class="banner" hidden></div>
+  <header>
+    <h1>Options replay simulator</h1>
+    <div id="dataset" class="muted"></div>
+  </header>
+  <main>
+    <section class="panel">
+      <div class="controls">
+        <button data-step="1">Step +1</button>
+        <button data-step="5">Step +5</button>
+        <button data-step="day">Step +1 day</button>
+        <button id="reset" class="secondary">Reset</button>
+        <span id="clock" class="muted"></span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Account</h2>
+      <div id="stats" class="stats"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Trade</h2>
+      <div class="trade-form">
+        <label>Instrument
+          <select id="instrument">
+            <option value="OPTION">Option</option>
+            <option value="STOCK">Shares of underlying</option>
+          </select>
+        </label>
+        <label id="expiry-label">Expiry <select id="expiry"></select></label>
+        <label>Strike <input id="strike" type="number" step="0.5" value=""></label>
+        <label>Type
+          <select id="otype">
+            <option value="CALL">Call</option>
+            <option value="PUT">Put</option>
+          </select>
+        </label>
+        <label>Qty <input id="qty" type="number" min="1" step="1" value="1"></label>
+        <label>Strategy tag <input id="strategy" type="text" maxlength="60" placeholder="e.g. iron condor"></label>
+      </div>
+      <div class="controls" style="margin-top:10px">
+        <button id="buy-form" class="buy">Buy</button>
+        <button id="sell-form" class="sell">Sell</button>
+        <span class="muted">Uses the form above. The chain buttons trade one row directly.</span>
+      </div>
+      <div class="hint">Buys fill at the ask and sells at the bid when the source has them. Synthetic rows have one price, used for both.</div>
+      <h3>Chain</h3>
+      <div class="table-wrap"><table id="chain"></table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Open positions</h2>
+      <div class="table-wrap"><table id="positions"></table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Net by strategy</h2>
+      <div class="table-wrap"><table id="strategies"></table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Equity over time</h2>
+      <svg id="equity" viewBox="0 0 800 220" preserveAspectRatio="none"></svg>
+    </section>
+
+    <section class="panel">
+      <h2>Trade log</h2>
+      <div class="table-wrap"><table id="fills"></table></div>
+    </section>
+
+    <div id="msg" class="msg" role="status"></div>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>
