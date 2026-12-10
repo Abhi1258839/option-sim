@@ -1,4 +1,6 @@
-# Only the real-data sample is excluded: its license is not confirmed for redistribution.
+# Keep the real-data sample and the original synthetic file out of git.
+# The app uses SYNTHETIC_expanded_hourly_option_prices.csv.
 data/SPY_daily_options_2022.csv
+data/SYNTHETIC_hourly_option_prices.csv
 __pycache__/
 *.pyc

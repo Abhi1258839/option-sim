@@ -47,10 +47,10 @@ Run the tests with `pip install -r requirements-dev.txt` and then `python -m uni
 
 | Dataset | File | What it is |
 |---|---|---|
-| `synthetic` | `data/SYNTHETIC_hourly_option_prices.csv` | **Synthetic, not real market data.** Hourly, Dec 2024 to Dec 2026. The UI shows a banner whenever this data is loaded. |
+| `synthetic` | `data/SYNTHETIC_expanded_hourly_option_prices.csv` | **Synthetic, not real market data.** Hourly, Dec 2024 to Dec 2026. Every expiry has a full strike ladder (ATM ±$20 in $5 steps). Built by `tools/expand_synthetic.py` from the original synthetic file. The UI shows a banner whenever this data is loaded. |
 | `daily` | `data/SPY_daily_options_2022.csv` | Real end-of-day SPY quotes with bid and ask. Sparse: 56 trading days, 2022-01-03 to 2022-05-25. Gaps are not filled. See the README in the source folder. |
 
-The CSVs are excluded from git by `.gitignore`. Copy them into `data/` yourself.
+The expanded synthetic file is committed, so the hosted app has data. The original synthetic file and the SPY sample are not in git. Copy them into `data/` yourself if you need them.
 
 ## How it works
 

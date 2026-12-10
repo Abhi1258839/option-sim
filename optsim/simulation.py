@@ -244,7 +244,8 @@ class Simulation:
         snap = self.snapshot
         today = snap.timestamp.date()
         expiries = sorted({k[0] for k in snap.quotes if k[0] >= today})
-        if expiry is None and expiries:
+        # Fall back to the nearest live expiry when the requested one has lapsed or is absent.
+        if expiries and (expiry is None or expiry not in expiries):
             expiry = expiries[0]
         rows = []
         if expiry is not None:

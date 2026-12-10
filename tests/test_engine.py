@@ -106,6 +106,17 @@ class EstimateTests(unittest.TestCase):
         est = estimate_underlying(T0, {x.key: x for x in qs}, 0.04, 0.013)
         self.assertAlmostEqual(est, 500.0, places=2)
 
+    def test_expanded_chain_has_full_strike_ladder(self):
+        f = ROOT / "data" / "SYNTHETIC_expanded_hourly_option_prices.csv"
+        if not f.exists():
+            self.skipTest("data file not present")
+        ds = load_dataset("synthetic", f)
+        sim = Simulation(ds, 100_000, 0)
+        self.assertGreaterEqual(len(sim.chain()["rows"]), 9)
+        for _ in range(20):
+            sim.step(1)
+        self.assertGreaterEqual(len(sim.chain()["rows"]), 9)
+
     def test_intrinsic(self):
         self.assertEqual(intrinsic_value(CALL, 100, 110), 10)
         self.assertEqual(intrinsic_value(PUT, 100, 110), 0)
@@ -183,7 +194,7 @@ class DataFileTests(unittest.TestCase):
             self.assertEqual(len(ds.snapshots), 1)
 
     def test_real_synthetic_file_if_present(self):
-        f = ROOT / "data" / "SYNTHETIC_hourly_option_prices.csv"
+        f = ROOT / "data" / "SYNTHETIC_expanded_hourly_option_prices.csv"
         if not f.exists():
             self.skipTest("data file not present")
         ds = load_dataset("synthetic", f)

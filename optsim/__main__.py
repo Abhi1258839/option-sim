@@ -13,7 +13,7 @@ from .simulation import Simulation
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_FILES = {
-    "synthetic": ROOT / "data" / "SYNTHETIC_hourly_option_prices.csv",
+    "synthetic": ROOT / "data" / "SYNTHETIC_expanded_hourly_option_prices.csv",
     "daily": ROOT / "data" / "SPY_daily_options_2022.csv",
 }
 
