@@ -66,12 +66,30 @@
         <label>Entry time <input id="strat-at" type="datetime-local" step="3600"></label>
       </div>
       <ul id="strat-legs" class="legs"></ul>
+      <h3>Rules</h3>
+      <div class="trade-form">
+        <label>Take profit (x entry premium, blank = auto) <input id="r-tp" type="number" step="0.1" min="0"></label>
+        <label>Stop loss (x entry premium, blank = auto) <input id="r-sl" type="number" step="0.1" min="0"></label>
+        <label>Exit before expiry (hours) <input id="r-exit" type="number" step="1" min="0" value="24"></label>
+        <label>Breach buffer ($) <input id="r-breach" type="number" step="0.5" min="0" value="5"></label>
+        <label><input id="r-hedge" type="checkbox" checked> Buy a hedge put when price drops below a short put</label>
+      </div>
       <div class="controls" style="margin-top:10px">
-        <button id="strat-open" class="buy">Open all legs</button>
+        <button id="strat-open" class="buy">Open with rules</button>
         <button id="strat-run" class="buy">Open and run to expiry</button>
         <span class="muted">Uses the expiry selected in the chain.</span>
       </div>
-      <div class="hint">Every leg fills at this snapshot, or none does. Run to expiry steps the clock to the last leg's expiry, then settles anything still open at intrinsic value and reports it.</div>
+      <div class="hint">The main legs fill at the entry time, or none do. After that, every hour the rules check the position and can close it, cut a loss, take profit, or buy a hedge. The decision log below says what was done and why.</div>
+    </section>
+
+    <section class="panel">
+      <h2>Managed positions</h2>
+      <div class="table-wrap"><table id="live"></table></div>
+    </section>
+
+    <section class="panel">
+      <h2>Decision log</h2>
+      <div class="table-wrap"><table id="decisions"></table></div>
     </section>
 
     <section class="panel">

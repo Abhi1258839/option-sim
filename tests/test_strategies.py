@@ -43,6 +43,7 @@ EXPECTED = {
     "ratio_call_spread": lambda s: c(s, 100) - 2 * c(s, 110),
     "ratio_put_spread": lambda s: p(s, 100) - 2 * p(s, 90),
 }
+HOLD = {"exit_hours": 0, "hedge": False}  # hold to expiry, as the fixed-expiry tests assume
 SPOTS = (80.0, 88.0, 100.0, 103.0, 112.0, 120.0)
 
 
@@ -111,7 +112,7 @@ def dataset():
 class StrategyEngineTests(unittest.TestCase):
     def test_iron_condor_runs_to_expiry_with_exact_net(self):
         sim = Simulation(dataset(), starting_cash=100_000, commission=0.65)
-        batch = sim.open_strategy("iron_condor", contracts=1, run=True)
+        batch = sim.open_strategy("iron_condor", contracts=1, run=True, rules=HOLD)
         self.assertEqual(len(batch["legs"]), 4)
         self.assertTrue(batch["closed"])
         # Credit at 0: +30 -30 +25 -20 = +5 a share. Expiry at 108: short 105 call is -3.
@@ -125,7 +126,7 @@ class StrategyEngineTests(unittest.TestCase):
 
     def test_calendar_settles_near_leg_then_closes_far_leg_at_data_end(self):
         sim = Simulation(dataset(), starting_cash=100_000, commission=0)
-        batch = sim.open_strategy("calendar_spread", contracts=1, run=True)
+        batch = sim.open_strategy("calendar_spread", contracts=1, run=True, rules=HOLD)
         # Near 100 call sold at 30 and far 100 call bought at 30 cancel at entry.
         # At near expiry (spot 108) the short call is -8, so -800.
         # The far call has no listed expiry in the data, so it closes at the last price
@@ -170,7 +171,7 @@ class StrategyEngineTests(unittest.TestCase):
         # short 110 call +24, long 115 call -19: +5 a share. Expiry at 108 leaves
         # every leg out of the money, so the gross is +500 and the net 497.40.
         sim = Simulation(dataset(), starting_cash=100_000, commission=0.65)
-        batch = sim.open_strategy("iron_condor", 1, run=True, at="2025-01-10T09:00")
+        batch = sim.open_strategy("iron_condor", 1, run=True, at="2025-01-10T09:00", rules=HOLD)
         self.assertEqual(batch["opened"], "2025-01-10T09:00")
         self.assertEqual(batch["atm"], 105.0)
         self.assertAlmostEqual(batch["result"]["trading_gains"], 500.0, places=2)
@@ -200,7 +201,7 @@ class StrategyServerTests(unittest.TestCase):
         client = TestClient(create_app(lambda: Simulation(dataset(), 100_000, 0.65)))
         names = [s["name"] for s in client.get("/api/strategies").json()["strategies"]]
         self.assertIn("iron_condor", names)
-        r = client.post("/api/strategy", json={"name": "iron_condor", "contracts": 2, "run": True})
+        r = client.post("/api/strategy", json={"name": "iron_condor", "contracts": 2, "run": True, "rules": {"exit_hours": 0, "hedge": False}})
         self.assertEqual(r.status_code, 200)
         batch = r.json()["batch"]
         self.assertTrue(batch["closed"])

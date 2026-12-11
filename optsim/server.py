@@ -33,12 +33,22 @@ class OrderIn(BaseModel):
     strategy: str = Field("", max_length=60)
 
 
+class RulesIn(BaseModel):
+    # take_profit and stop_loss are fractions of the entry premium. None means auto.
+    take_profit: Optional[float] = Field(None, ge=0, le=10)
+    stop_loss: Optional[float] = Field(None, ge=0, le=10)
+    exit_hours: float = Field(24.0, ge=0, le=24 * 365)
+    breach_buffer: float = Field(5.0, ge=0, le=100)
+    hedge: bool = True
+
+
 class StrategyIn(BaseModel):
     name: str = Field(..., max_length=40)
     contracts: int = Field(1, ge=1, le=10_000)
     expiry: Optional[date] = None
     run: bool = False
     at: Optional[str] = Field(None, max_length=32)
+    rules: RulesIn = Field(default_factory=RulesIn)
 
 
 def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
@@ -98,7 +108,8 @@ def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
     def strategy(body: StrategyIn):
         with lock:
             sim = state["sim"]
-            batch = sim.open_strategy(body.name, body.contracts, body.expiry, body.run, body.at)
+            batch = sim.open_strategy(body.name, body.contracts, body.expiry, body.run, body.at,
+                                         body.rules.model_dump())
             return {"batch": batch, "status": sim.status()}
 
     @app.post("/api/reset")

@@ -13,9 +13,15 @@ from typing import Dict, List, Optional
 
 from .data import CALL, CLOSE_TIME, PUT, ContractKey, Dataset
 from .portfolio import MULTIPLIER, STOCK, OrderError, Portfolio, Position, margin_required
-from .strategies import STRATEGIES, resolve
+from .strategies import STRATEGIES, STRIKE_STEP, resolve
 
 UNTAGGED = "(untagged)"
+
+# Rule defaults. take_profit and stop_loss are fractions of the entry premium, and
+# None means auto: credit trades take 50% and stop at 100%, debit trades take 100%
+# and stop at 50%. Exits and hedges are checked once per snapshot.
+DEFAULT_RULES = {"take_profit": None, "stop_loss": None, "exit_hours": 24.0,
+                 "breach_buffer": 5.0, "hedge": True}
 
 
 def intrinsic_value(option_type: str, strike: float, spot: float) -> float:
@@ -42,6 +48,7 @@ class Simulation:
         self.fills: List[dict] = []
         self.events: List[dict] = []
         self.history: List[dict] = []
+        self.decisions: List[dict] = []
         self._process_snapshot()
 
     # ----- clock -------------------------------------------------------
@@ -57,8 +64,14 @@ class Simulation:
     def step(self, n: int = 1) -> None:
         if n < 1:
             raise OrderError("step count must be at least 1")
-        self.index = min(self.index + n, len(self.dataset.snapshots) - 1)
-        self._process_snapshot()
+        self._advance_to(min(self.index + n, len(self.dataset.snapshots) - 1))
+
+    def _advance_to(self, target: int) -> None:
+        """Move one snapshot at a time, so every hour is checked by the managers."""
+        while self.index < target:
+            self.index += 1
+            self._process_snapshot()
+            self._manage()
 
     def step_day(self) -> None:
         """Advance to the first snapshot of the next calendar day."""
@@ -67,8 +80,7 @@ class Simulation:
         i = self.index
         while i < len(snaps) - 1 and snaps[i].timestamp.date() == current:
             i += 1
-        self.index = i
-        self._process_snapshot()
+        self._advance_to(i)
 
     # ----- account view ------------------------------------------------
 
@@ -130,14 +142,17 @@ class Simulation:
         return quote.price
 
     def _checkpoint(self):
-        return (copy.deepcopy(self.books), dict(self.marks), len(self.fills),
-                self.index, len(self.history), len(self.events))
+        return (copy.deepcopy(self.books), dict(self.marks), len(self.fills), self.index,
+                len(self.history), len(self.events), copy.deepcopy(self.batches),
+                self.batch_count, len(self.decisions))
 
-    def _restore(self, checkpoint) -> None:
-        self.books, self.marks, n_fills, self.index, n_hist, n_events = checkpoint
+    def _restore(self, cp) -> None:
+        (self.books, self.marks, n_fills, self.index, n_hist, n_events,
+         self.batches, self.batch_count, n_dec) = cp
         del self.fills[n_fills:]
         del self.history[n_hist:]
         del self.events[n_events:]
+        del self.decisions[n_dec:]
 
     def _leg(self, expiry: Optional[date], strike: float, option_type: str,
              side: str, qty: int, tag: str) -> dict:
@@ -178,12 +193,17 @@ class Simulation:
         self.fills.append(record)
         return record
 
-    def _place_legs(self, legs: List[tuple], tag: str) -> List[dict]:
-        """Place every leg or none. Legs are (expiry, strike, option_type, side, qty)."""
+    def _place_legs(self, legs: List[tuple], tag: str, check: bool = True) -> List[dict]:
+        """Place every leg or none. Legs are (expiry, strike, option_type, side, qty).
+
+        check=False skips the margin test, which is used for closing trades that only
+        reduce risk.
+        """
         checkpoint = self._checkpoint()
         try:
             records = [self._leg(e, k, o, s, q, tag) for e, k, o, s, q in legs]
-            self._check_margin()
+            if check:
+                self._check_margin()
         except OrderError:
             self._restore(checkpoint)
             raise
@@ -208,7 +228,7 @@ class Simulation:
 
     def open_strategy(self, name: str, contracts: int = 1,
                       expiry: Optional[date] = None, run: bool = False,
-                      at: Optional[str] = None) -> dict:
+                      at: Optional[str] = None, rules: Optional[dict] = None) -> dict:
         """Open every leg of a strategy as one batch under its own tag, or none of them.
 
         at is an optional snapshot time such as 2025-01-10T09:00. The clock moves there
@@ -218,13 +238,13 @@ class Simulation:
         """
         cp = self._checkpoint()
         try:
-            return self._open_strategy(name, contracts, expiry, run, at)
+            return self._open_strategy(name, contracts, expiry, run, at, rules)
         except OrderError:
             self._restore(cp)
             raise
 
     def _open_strategy(self, name: str, contracts: int, expiry: Optional[date],
-                       run: bool, at: Optional[str]) -> dict:
+                       run: bool, at: Optional[str], rules: Optional[dict]) -> dict:
         if at is not None:
             try:
                 when = datetime.fromisoformat(at)
@@ -272,9 +292,15 @@ class Simulation:
             else:
                 legs.append((far if leg.far else expiry, leg.strike, leg.kind, leg.side, qty))
         fills = self._place_legs(legs, tag)
+        entry_cash = self._book(tag).cash  # premium paid (negative) or received (positive)
 
         self.batch_count += 1
         batch = {
+            "managed": True,
+            "rules": self._resolve_rules(rules, entry_cash),
+            "entry_cash": round(entry_cash, 2),
+            "base": round(abs(entry_cash), 2),
+            "hedged": False,
             "batch": tag,
             "strategy": name,
             "label": strat.label,
@@ -291,6 +317,157 @@ class Simulation:
         if run:
             self._run_batch(tag)
         return batch
+
+    # ----- management: rules checked once per snapshot -----------------
+
+    def _resolve_rules(self, rules: Optional[dict], entry_cash: float) -> dict:
+        resolved = dict(DEFAULT_RULES)
+        for k, v in (rules or {}).items():
+            if k in resolved and v is not None:
+                resolved[k] = v
+        credit = entry_cash > 0
+        if resolved["take_profit"] is None:
+            resolved["take_profit"] = 0.5 if credit else 1.0
+        if resolved["stop_loss"] is None:
+            resolved["stop_loss"] = 1.0 if credit else 0.5
+        return resolved
+
+    def _batch_state(self, tag: str):
+        """P&L of a batch so far, and hours to its nearest live expiry (None if none)."""
+        snap = self.snapshot
+        book = self.books[tag]
+        mv = sum(self.marks.get(k, p.avg_price) * p.qty * p.multiplier
+                 for k, p in book.positions.items())
+        expiries = [k[0] for k in book.positions if k[0] is not None]
+        hours = None
+        if expiries:
+            hours = min((datetime.combine(e, CLOSE_TIME) - snap.timestamp).total_seconds() / 3600
+                        for e in expiries)
+        return book.cash + mv, hours
+
+    def _log(self, tag: str, action: str, reason: str) -> None:
+        batch = self.batches.get(tag)
+        if action == "blocked" and batch is not None:
+            # A blocked action is retried every hour. Log each distinct reason once.
+            if batch.get("last_block") == reason:
+                return
+            batch["last_block"] = reason
+        elif batch is not None:
+            batch["last_block"] = None
+        self.decisions.append({
+            "timestamp": self.snapshot.timestamp.isoformat(timespec="minutes"),
+            "batch": tag,
+            "action": action,
+            "reason": reason,
+        })
+
+    def _finish_batch(self, tag: str, action: str, reason: str) -> None:
+        self.batches[tag]["closed"] = True
+        self.batches[tag]["result"] = self._book_row(tag)
+        self._log(tag, action, reason)
+
+    def _close_batch(self, tag: str, reason: str) -> None:
+        book = self.books[tag]
+        legs = [(k[0], k[1], k[2], "SELL" if p.qty > 0 else "BUY", abs(p.qty))
+                for k, p in book.positions.items()]
+        try:
+            self._place_legs(legs, tag, check=False)
+        except OrderError as e:
+            self._log(tag, "blocked", f"could not close yet: {e}. Will retry next hour.")
+            return
+        if not self.books[tag].positions:
+            self._finish_batch(tag, "close", reason)
+
+    def _hedge(self, tag: str, spot: float) -> None:
+        book = self.books[tag]
+        shorts = [(k, p) for k, p in book.positions.items() if k[2] == PUT and p.qty < 0]
+        if not shorts:
+            return
+        (expiry, strike, _), pos = min(shorts, key=lambda kp: kp[0][1])
+        hedge_strike = strike - 2 * STRIKE_STEP
+        qty = abs(pos.qty)
+        self.batches[tag]["hedged"] = True  # one attempt per batch
+        try:
+            fills = self._place_legs([(expiry, hedge_strike, PUT, "BUY", qty)], tag)
+        except OrderError as e:
+            self._log(tag, "blocked", f"hedge put at {hedge_strike:g} not placed: {e}")
+            return
+        self._log(tag, "hedge",
+                  f"spot {spot:.2f} fell below the short {strike:g} put, so bought {qty} "
+                  f"{hedge_strike:g} put(s) at {fills[0]['price']:.2f} as a hedge")
+
+    @staticmethod
+    def _breach_reason(book: Portfolio, spot: float, buffer: float) -> Optional[str]:
+        for key, pos in book.positions.items():
+            _, strike, opt = key
+            if pos.qty >= 0 or opt == STOCK:
+                continue
+            if opt == PUT and spot < strike - buffer:
+                return f"spot {spot:.2f} is more than {buffer:g} below the short {strike:g} put"
+            if opt == CALL and spot > strike + buffer:
+                return f"spot {spot:.2f} is more than {buffer:g} above the short {strike:g} call"
+        return None
+
+    def _manage(self) -> None:
+        """Check every open managed batch at this snapshot and act on at most one rule."""
+        snap = self.snapshot
+        for tag in list(self.batches):
+            batch = self.batches.get(tag)
+            if batch is None or batch["closed"] or not batch.get("managed"):
+                continue
+            book = self.books.get(tag)
+            if book is None or not book.positions:
+                self._finish_batch(tag, "expired", "all legs settled at expiry")
+                continue
+            if all(k[2] == STOCK for k in book.positions):
+                self._close_batch(tag, "the options have expired, so the shares are sold now")
+                continue
+            rules, base = batch["rules"], batch["base"]
+            pnl, hours = self._batch_state(tag)
+            if hours is not None and hours <= rules["exit_hours"]:
+                self._close_batch(tag, f"{hours:.0f} hours to expiry, inside the "
+                                       f"{rules['exit_hours']:g}-hour exit window")
+                continue
+            if base >= 1.0:
+                stop_at = -rules["stop_loss"] * base
+                target_at = rules["take_profit"] * base
+                if pnl <= stop_at:
+                    self._close_batch(tag, f"P&L {pnl:,.2f} reached the stop at {stop_at:,.2f}")
+                    continue
+                if pnl >= target_at:
+                    self._close_batch(tag, f"P&L {pnl:,.2f} reached the target {target_at:,.2f}")
+                    continue
+            spot = snap.underlying
+            if spot is None:
+                continue
+            breach = self._breach_reason(book, spot, rules["breach_buffer"])
+            if breach:
+                self._close_batch(tag, breach + ", so the position is cut")
+                continue
+            short_puts = [k[1] for k, p in book.positions.items() if k[2] == PUT and p.qty < 0]
+            if rules["hedge"] and not batch["hedged"] and short_puts and spot < min(short_puts):
+                self._hedge(tag, spot)
+
+    def _live(self) -> List[dict]:
+        rows = []
+        for tag, batch in self.batches.items():
+            if batch["closed"] or not batch.get("managed") or tag not in self.books:
+                continue
+            if not self.books[tag].positions:
+                continue
+            pnl, hours = self._batch_state(tag)
+            rules, base = batch["rules"], batch["base"]
+            has_levels = base >= 1.0
+            rows.append({
+                "batch": tag,
+                "net": round(pnl, 2),
+                "target_at": round(rules["take_profit"] * base, 2) if has_levels else None,
+                "stop_at": round(-rules["stop_loss"] * base, 2) if has_levels else None,
+                "hours_to_expiry": None if hours is None else round(hours, 1),
+                "exit_hours": rules["exit_hours"],
+                "hedged": batch["hedged"],
+            })
+        return rows
 
     def _spot_at_or_before(self, idx: int) -> float:
         snaps = self.dataset.snapshots
@@ -447,6 +624,8 @@ class Simulation:
             "positions": positions,
             "strategies": self.strategy_report(),
             "batches": list(self.batches.values()),
+            "live": self._live(),
+            "decisions": self.decisions[-200:],
         }
 
     def chain(self, expiry: Optional[date] = None) -> dict:

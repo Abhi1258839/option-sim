@@ -68,6 +68,22 @@ The expanded synthetic file is committed, so the hosted app has data. The origin
   short put costs strike times 100 and a put spread costs only its width. Covered
   calls need no cash. An uncovered short call is secured at 100 times the underlying
   price. Short shares are rejected.
+- **Managed strategies.** A strategy opened from the panel is managed. Each hour the
+  clock moves, the rules check its P&L, strikes and time left, and act on at most one
+  rule:
+  - **Time exit:** close when the nearest expiry is inside the exit window (default 24 hours).
+  - **Stop loss:** close when P&L reaches minus the stop fraction of the entry premium.
+    Default 100% for credit trades and 50% for debit trades.
+  - **Take profit:** close when P&L reaches the target fraction of the entry premium.
+    Default 50% for credit trades and 100% for debit trades. Trades with no net premium,
+    such as calendars, skip the stop and target.
+  - **Breach:** close when the price is more than the buffer (default $5) past a short
+    strike.
+  - **Hedge:** when the price drops below a short put, buy a put two steps lower, once per
+    batch. Can be turned off.
+  Every action is written to the decision log with the reason. Blocked actions, such as
+  a missing quote, are retried each hour and logged once per reason.
+  Manual trades placed with the Buy and Sell buttons are not managed.
 - **Quantity.** The quantity field is in contracts. One contract is 100 shares of the
   underlying, and a shares trade is entered as contracts too.
 - **Multi-leg strategies.** The "Multi-leg strategies" panel opens every leg of a
