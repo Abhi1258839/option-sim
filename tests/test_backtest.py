@@ -39,7 +39,7 @@ def cfg(**kw):
     base = dict(entry=T0, expiry=EXP, strategy="long_call", offset_pct=0.0, capital=100_000,
                 sizing_mode="contracts", sizing_value=1, stop_loss_pct=50, take_profit_pct=100,
                 trailing_stop_pct=None, time_exit_hours=None, subtrades=True,
-                commission=COMM, slippage=SLIP, width_pct=5.0)
+                commission=COMM, slippage=SLIP)
     base.update(kw)
     return TradeConfig(**base)
 
@@ -153,40 +153,17 @@ class SingleTradeTests(unittest.TestCase):
                         cfg(stop_loss_pct=None, take_profit_pct=None))
         self.assertEqual(res["subtrades"], [])
 
-    def test_bull_call_spread(self):
-        # Long 100 call at 2.05, short 105 call at 0.45. Cash -205.65 + 44.35 = -161.30.
-        # At 110 the spread pays 10 - 5 = 5, so +500: net 338.70.
-        res = run_trade(dataset([(T0, 100, {(CALL, 100.0): 2.00, (CALL, 105.0): 0.50}), (CLOSE, 110)]),
-                        cfg(strategy="bull_call_debit", stop_loss_pct=None, take_profit_pct=None))
-        self.check(res, 338.70, "expiry settlement")
-        self.assertEqual(res["summary"]["strikes"], [100.0, 105.0])
-
-    def test_iron_condor(self):
-        # Sell 105 call and 95 put at 1.00 (fill 0.95), buy 110 call and 90 put at 0.40 (0.45).
-        # Cash 2 x (95 - 0.65) - 2 x (45 + 0.65) = 97.40. Expiry at 100 keeps it all.
-        # Capital at risk: width 500 - credit 100 = 400.
-        res = run_trade(dataset([(T0, 100, {(CALL, 105.0): 1.00, (CALL, 110.0): 0.40,
-                                            (PUT, 95.0): 1.00, (PUT, 90.0): 0.40}), (CLOSE, 100)]),
-                        cfg(strategy="iron_condor", offset_pct=5, stop_loss_pct=None, take_profit_pct=None))
-        self.check(res, 97.40, "expiry settlement")
-        self.assertEqual(res["summary"]["strikes"], [105.0, 110.0, 95.0, 90.0])
-        self.assertEqual(res["summary"]["capital_at_risk"], 400.0)
-
-    def test_iron_condor_hedges_the_short_strike_it_crosses(self):
-        # Same condor. H1: underlying 107 is above the 105 short call, so Sub 1 buys the 105
-        # call at 2.00 + 0.05 = 2.05. H2: back to 104, below 105, so it sells at 0.80 - 0.05.
-        res = run_trade(dataset([(T0, 100, {(CALL, 105.0): 1.00, (CALL, 110.0): 0.40,
-                                            (PUT, 95.0): 1.00, (PUT, 90.0): 0.40}),
-                                 (H1, 107, {(CALL, 105.0): 2.00}),
-                                 (H2, 104, {(CALL, 105.0): 0.80}), (CLOSE, 100)]),
-                        cfg(strategy="iron_condor", offset_pct=5, stop_loss_pct=None, take_profit_pct=None))
-        self.assertEqual(res["levels"]["hedge_strikes"],
-                         [{"strike": 105.0, "when": "above", "buys": "CALL"},
-                          {"strike": 95.0, "when": "below", "buys": "PUT"}])
+    def test_long_put_buys_a_call_above_its_strike(self):
+        # Long 100 put at 2.00 (fill 2.05). H1 at 103 is above 100: buy the 100 call at 1.55.
+        # H2 at 99 is back below: sell the call at 0.60 - 0.05 = 0.55.
+        # Sub: -155.65 + 55 - 0.65 = -101.30. Expiry at 90: put worth 10, main -205.65 + 1000.
+        res = run_trade(dataset([(T0, 100, {(PUT, 100.0): 2.00}),
+                                 (H1, 103, {(CALL, 100.0): 1.50}),
+                                 (H2, 99, {(CALL, 100.0): 0.60}), (CLOSE, 90)]),
+                        cfg(strategy="long_put", stop_loss_pct=None, take_profit_pct=None))
         sub = res["subtrades"][0]
-        # Sub: -205.65 + 75 - 0.65 = -131.30. Condor keeps 97.40. Total -33.90.
-        self.assertEqual((sub["leg"], sub["pnl"]), ("Long call 105", -131.30))
-        self.check(res, -33.90, "expiry settlement")
+        self.assertEqual((sub["leg"], sub["pnl"]), ("Long call 100", -101.30))
+        self.check(res, 693.05, "expiry settlement")
 
     def test_strike_snaps_to_nearest_listed(self):
         # 100 x 1.03 = 103, and the nearest listed strike is 105.

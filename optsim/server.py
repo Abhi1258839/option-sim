@@ -58,7 +58,6 @@ class BacktestIn(BaseModel):
     expiry: date
     strategy: str = Field("long_call", max_length=40)
     offset_pct: float = Field(0.0, ge=-50, le=50)
-    width_pct: float = Field(5.0, gt=0, le=50)
     capital: float = Field(100_000.0, gt=0, le=1e9)
     sizing_mode: str = Field("percent", pattern="^(percent|contracts)$")
     sizing_value: float = Field(10.0, gt=0, le=1_000_000)
@@ -170,7 +169,7 @@ def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
             take_profit_pct=body.take_profit_pct, trailing_stop_pct=body.trailing_stop_pct,
             time_exit_hours=body.time_exit_hours, subtrades=body.subtrades,
             max_subtrades=body.max_subtrades, commission=body.commission,
-            slippage=body.slippage, width_pct=body.width_pct,
+            slippage=body.slippage,
         )
         return run_trade(ds, cfg)
 

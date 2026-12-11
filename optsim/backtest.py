@@ -27,9 +27,6 @@ MULTIPLIER = 100
 STRATEGIES = {
     "long_call": "Long call",
     "long_put": "Long put",
-    "bull_call_debit": "Bull call debit spread",
-    "bear_put_debit": "Bear put debit spread",
-    "iron_condor": "Iron condor",
 }
 
 
@@ -82,7 +79,6 @@ class TradeConfig:
     max_subtrades: int = 3
     commission: float = 0.65  # per contract per leg, each fill
     slippage: float = 0.05  # per share, against you on each fill
-    width_pct: float = 5.0  # spread width as percent of the entry price
 
 
 @dataclass
@@ -114,37 +110,15 @@ def _nearest(strikes: List[float], target: float) -> float:
     return min(strikes, key=lambda k: (abs(k - target), k))
 
 
-def _beyond(strikes: List[float], target: float, than: float, up: bool) -> float:
-    pool = [k for k in strikes if (k > than if up else k < than)]
-    if not pool:
-        raise OrderError("Not enough listed strikes for the spread width")
-    return _nearest(pool, target)
-
-
-def build_legs(strategy: str, snap, expiry: date, spot: float, offset_pct: float,
-               width_pct: float) -> List[Leg]:
-    """Pick listed strikes nearest to the targets, at the entry hour."""
-    calls, puts = _strikes(snap, expiry, CALL), _strikes(snap, expiry, PUT)
-    if not calls or not puts:
+def build_legs(strategy: str, snap, expiry: date, spot: float, offset_pct: float) -> List[Leg]:
+    """Pick the listed strike nearest to the target, at the entry hour."""
+    kind = {"long_call": CALL, "long_put": PUT}.get(strategy)
+    if kind is None:
+        raise OrderError(f"unknown strategy: {strategy}")
+    strikes = _strikes(snap, expiry, kind)
+    if not strikes:
         raise OrderError("No listed strikes for that expiry at the entry time")
-    k0 = spot * (1 + offset_pct / 100.0)
-    w = spot * width_pct / 100.0
-    if strategy == "long_call":
-        return [Leg(CALL, 1, _nearest(calls, k0))]
-    if strategy == "long_put":
-        return [Leg(PUT, 1, _nearest(puts, k0))]
-    if strategy == "bull_call_debit":
-        k1 = _nearest(calls, k0)
-        return [Leg(CALL, 1, k1), Leg(CALL, -1, _beyond(calls, k1 + w, k1, up=True))]
-    if strategy == "bear_put_debit":
-        k1 = _nearest(puts, k0)
-        return [Leg(PUT, 1, k1), Leg(PUT, -1, _beyond(puts, k1 - w, k1, up=False))]
-    if strategy == "iron_condor":
-        kc = _nearest(calls, spot * (1 + abs(offset_pct) / 100.0))
-        kp = _nearest(puts, spot * (1 - abs(offset_pct) / 100.0))
-        return [Leg(CALL, -1, kc), Leg(CALL, 1, _beyond(calls, kc + w, kc, up=True)),
-                Leg(PUT, -1, kp), Leg(PUT, 1, _beyond(puts, kp - w, kp, up=False))]
-    raise OrderError(f"unknown strategy: {strategy}")
+    return [Leg(kind, 1, _nearest(strikes, spot * (1 + offset_pct / 100.0)))]
 
 
 def listed_expiries(dataset: Dataset, entry: datetime) -> List[date]:
@@ -186,7 +160,7 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
         raise OrderError("Expiry must be after the entry time")
     slip, comm = cfg.slippage, cfg.commission
 
-    legs = build_legs(cfg.strategy, entry_snap, cfg.expiry, s0, cfg.offset_pct, cfg.width_pct)
+    legs = build_legs(cfg.strategy, entry_snap, cfg.expiry, s0, cfg.offset_pct)
     last_price = {}  # leg key -> last price used
     source = {}  # leg key -> "data", "filled" or "last" for the hour just read
 
@@ -482,19 +456,17 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
 
 
 def hedge_triggers(strategy: str, legs: List[Leg]):
-    """The strikes that trigger a subtrade, as (option to buy, strike).
+    """The strike that triggers a subtrade, as (option to buy, strike).
 
-    A PUT entry means: when the price falls below the strike, buy a put at that strike.
-    A CALL entry means: when the price rises above the strike, buy a call at that strike.
-    Bullish trades watch their long call's strike, bearish trades their long put's strike,
-    and an iron condor watches both short strikes.
+    Only the long call and the long put are protected. A long call buys a put at its
+    strike when the price falls below it; a long put buys a call at its strike when the
+    price rises above it. Other strategies open no subtrades.
     """
-    if strategy in ("long_call", "bull_call_debit"):
-        return [(PUT, next(l.strike for l in legs if l.kind == CALL and l.side > 0))]
-    if strategy in ("long_put", "bear_put_debit"):
-        return [(CALL, next(l.strike for l in legs if l.kind == PUT and l.side > 0))]
-    return [(CALL, next(l.strike for l in legs if l.kind == CALL and l.side < 0)),
-            (PUT, next(l.strike for l in legs if l.kind == PUT and l.side < 0))]
+    if strategy == "long_call":
+        return [(PUT, legs[0].strike)]
+    if strategy == "long_put":
+        return [(CALL, legs[0].strike)]
+    return []
 
 
 def _crossed(kind: str, strike: float, spot: float) -> bool:

@@ -58,13 +58,11 @@ The panel at the top of the page backtests one trade on the loaded hourly datase
 reads the dataset and never changes it or the account.
 
 - **Setup.** Entry time (any hourly snapshot), expiry (defaults to the listed expiry
-  nearest 60 days out), strategy, strike offset, spread width, capital, position sizing
+  nearest 60 days out), strategy (long call or long put), strike offset, capital, position sizing
   (percent of capital at risk, or fixed contracts), stop loss, take profit, trailing stop,
   time exit, commission per contract per leg, and slippage per share.
-- **Strategies.** Long call, long put, bull call debit spread, bear put debit spread,
-  iron condor. The main strike is entry price x (1 + offset / 100), snapped to the
-  nearest listed strike. Spreads add a leg about one width away. The iron condor sells at
-  +offset and -offset and buys wings one width out.
+- **Main trade.** A long call or a long put. The strike is entry price x
+  (1 + offset / 100), snapped to the nearest listed strike.
 - **Prices.** Every hour the trade reads each leg's price straight from the dataset.
   The dataset lists only each day's +7, +30 and +60-day expiries, so a held contract has
   data prices on just one or two days. On other hours its price is filled with the formula
@@ -76,13 +74,11 @@ reads the dataset and never changes it or the account.
   trailing stop, time exit. The first one hit closes the main trade and its subtrades at
   that hour's prices, minus slippage and commission. If none hits, everything settles at
   expiry at intrinsic value with no costs.
-- **Subtrades.** A subtrade belongs to the main trade, and the trade's strike is its risk
-  line. A long call or bull call spread watches its long call's strike: when the price falls
-  below it, it buys a put at that strike, and sells the put when the price is back above.
-  A long put or bear put spread does the mirror with a call. An iron condor watches both
-  short strikes and buys an option on the side the price crosses. Up to 3 subtrades, one open
-  at a time. A subtrade buys no more contracts than the main trade, and its premium cost is
-  capped at the main trade's capital at risk. If one contract costs more, none is opened.
+- **Subtrades.** Only the long call and long put are protected, and the strike is the
+  risk line. A long call buys a put at its strike when the price falls below it, and sells
+  the put when the price is back above. A long put does the mirror with a call. Up to 3 subtrades, one open at a time. A subtrade
+  buys no more contracts than the main trade, and its premium cost is capped at the main
+  trade's capital at risk. If one contract costs more, none is opened.
 - **Levels.** Stop, target and trail levels are percentages of the capital at
   risk, which is the worst expiry loss after the entry cash flow.
 - **Results.** Summary, three charts (underlying, position premium, hourly net P&L), the
