@@ -38,7 +38,7 @@ def dataset(hours):
 def cfg(**kw):
     base = dict(entry=T0, expiry=EXP, strategy="long_call", offset_pct=0.0, capital=100_000,
                 sizing_mode="contracts", sizing_value=1, stop_loss_pct=50, take_profit_pct=100,
-                trailing_stop_pct=None, time_exit_hours=None, hedge_loss_pct=None,
+                trailing_stop_pct=None, time_exit_hours=None, subtrades=True,
                 commission=COMM, slippage=SLIP, width_pct=5.0)
     base.update(kw)
     return TradeConfig(**base)
@@ -92,57 +92,57 @@ class SingleTradeTests(unittest.TestCase):
                         cfg(stop_loss_pct=None, time_exit_hours=24))
         self.check(res, -11.30, "time exit")
 
-    def test_subtrade_opens_on_loss_and_closes_on_recovery(self):
-        # H1: underlying 97, call 1.40. Net -205.65 + 135 - 0.65 = -71.30, past the -51.25
-        # hedge level (25% of 205), so Sub 1 buys the 95 put at 2.00 + 0.05 = 2.05.
-        # H2: underlying 101 is back past entry (100), so Sub 1 sells at 0.50 - 0.05 = 0.45.
+    def test_subtrade_opens_below_strike_and_closes_back_above(self):
+        # H1: underlying 97 is below the 100 call strike, so Sub 1 buys the 100 put at
+        # 2.00 + 0.05 = 2.05.
+        # H2: underlying 101 is back above the strike, so Sub 1 sells at 0.50 - 0.05 = 0.45.
         # Sub 1 P&L: -205.65 + 45 - 0.65 = -161.30.
         # Expiry at 110: main call settles at 10, main P&L -205.65 + 1000 = 794.35.
         # Total: 794.35 - 161.30 = 633.05.
         res = run_trade(dataset([ENTRY,
-                                 (H1, 97, {(CALL, 100.0): 1.40, (PUT, 95.0): 2.00}),
-                                 (H2, 101, {(CALL, 100.0): 2.10, (PUT, 95.0): 0.50}),
+                                 (H1, 97, {(CALL, 100.0): 1.40, (PUT, 100.0): 2.00}),
+                                 (H2, 101, {(CALL, 100.0): 2.10, (PUT, 100.0): 0.50}),
                                  (CLOSE, 110)]),
-                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25))
+                        cfg(stop_loss_pct=None, take_profit_pct=None))
         self.check(res, 633.05, "expiry settlement")
         self.assertEqual([(e["trade"], e["action"]) for e in res["log"]],
                          [("Main", "ENTER"), ("Sub 1", "OPEN SUB"), ("Sub 1", "CLOSE SUB"), ("Main", "EXIT")])
         sub = res["subtrades"][0]
         self.assertEqual((sub["leg"], sub["opened"], sub["closed"], sub["pnl"]),
-                         ("Long put 95", "2025-01-06T10:00", "2025-01-06T11:00", -161.30))
+                         ("Long put 100", "2025-01-06T10:00", "2025-01-06T11:00", -161.30))
         self.assertEqual(res["summary"]["main_pnl"], 794.35)
         # Right after opening Sub 1: cash -411.30, call sells at 1.35, put at 1.95, two exits of 0.65.
         self.assertEqual(res["log"][1]["net"], -82.60)
 
     def test_open_subtrade_closes_with_the_main_trade(self):
-        # Sub 1 opens at H1 as above. At expiry (90) the call is worth 0 and the put 5.
-        # Main -205.65. Sub -205.65 + 500 = 294.35. Total 88.70.
-        res = run_trade(dataset([ENTRY, (H1, 97, {(CALL, 100.0): 1.40, (PUT, 95.0): 2.00}),
+        # Sub 1 opens at H1 as above. At expiry (90) the call is worth 0 and the 100 put 10.
+        # Main -205.65. Sub -205.65 + 1000 = 794.35. Total 588.70.
+        res = run_trade(dataset([ENTRY, (H1, 97, {(CALL, 100.0): 1.40, (PUT, 100.0): 2.00}),
                                  (CLOSE, 90)]),
-                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25))
-        self.check(res, 88.70, "expiry settlement")
+                        cfg(stop_loss_pct=None, take_profit_pct=None))
+        self.check(res, 588.70, "expiry settlement")
         sub = res["subtrades"][0]
-        self.assertEqual(sub["pnl"], 294.35)
+        self.assertEqual(sub["pnl"], 794.35)
         self.assertIn("closed with the main trade", sub["close_reason"])
 
     def test_subtrade_cost_is_capped_at_main_risk(self):
-        # 10 main calls risk 2,050. The 95 put fills at 4.95 + 0.05 = 5.00, so 500 a contract:
+        # 10 main calls risk 2,050. The 100 put fills at 4.95 + 0.05 = 5.00, so 500 a contract:
         # floor(2,050 / 500) = 4 puts, not 10. Cost 2,000, under the 2,050 cap.
-        res = run_trade(dataset([ENTRY, (H1, 97, {(CALL, 100.0): 1.40, (PUT, 95.0): 4.95}),
+        res = run_trade(dataset([ENTRY, (H1, 97, {(CALL, 100.0): 1.40, (PUT, 100.0): 4.95}),
                                  (CLOSE, 90)]),
-                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25, sizing_value=10))
+                        cfg(stop_loss_pct=None, take_profit_pct=None, sizing_value=10))
         sub = res["subtrades"][0]
         self.assertEqual((sub["qty"], sub["cost"]), (4, 2000.0))
         opened = [f for f in res["fills"] if f["trade"] == "Sub 1"][0]
         self.assertEqual(opened["qty"], 4)
-        # Main: 10 x (-205.65) = -2,056.50. Sub: -2,000 - 2.60 + 4 x 500 = -2.60. Total -2,059.10.
-        self.check(res, -2059.10, "expiry settlement")
+        # Main: 10 x (-205.65) = -2,056.50. Sub: -2,000 - 2.60 + 4 x 1,000 = 1,997.40. Total -59.10.
+        self.check(res, -59.10, "expiry settlement")
 
     def test_no_subtrade_when_one_contract_costs_more_than_the_risk(self):
-        # One put at 2.95 + 0.05 = 3.00 costs 300, more than the 205 at risk: no subtrade.
-        res = run_trade(dataset([ENTRY, (H1, 97, {(CALL, 100.0): 1.40, (PUT, 95.0): 2.95}),
+        # One 100 put at 2.95 + 0.05 = 3.00 costs 300, more than the 205 at risk: no subtrade.
+        res = run_trade(dataset([ENTRY, (H1, 97, {(CALL, 100.0): 1.40, (PUT, 100.0): 2.95}),
                                  (CLOSE, 90)]),
-                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25))
+                        cfg(stop_loss_pct=None, take_profit_pct=None))
         self.assertEqual(res["subtrades"], [])
         self.assertEqual([e["action"] for e in res["log"]], ["ENTER", "NO SUB", "EXIT"])
         self.check(res, -205.65, "expiry settlement")
@@ -150,7 +150,7 @@ class SingleTradeTests(unittest.TestCase):
     def test_no_subtrade_while_price_is_not_against_the_trade(self):
         # Loss from time decay alone, underlying unchanged: no protective put is bought.
         res = run_trade(dataset([ENTRY, (H1, 100, {(CALL, 100.0): 1.40}), (CLOSE, 100)]),
-                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25))
+                        cfg(stop_loss_pct=None, take_profit_pct=None))
         self.assertEqual(res["subtrades"], [])
 
     def test_bull_call_spread(self):
@@ -171,6 +171,22 @@ class SingleTradeTests(unittest.TestCase):
         self.check(res, 97.40, "expiry settlement")
         self.assertEqual(res["summary"]["strikes"], [105.0, 110.0, 95.0, 90.0])
         self.assertEqual(res["summary"]["capital_at_risk"], 400.0)
+
+    def test_iron_condor_hedges_the_short_strike_it_crosses(self):
+        # Same condor. H1: underlying 107 is above the 105 short call, so Sub 1 buys the 105
+        # call at 2.00 + 0.05 = 2.05. H2: back to 104, below 105, so it sells at 0.80 - 0.05.
+        res = run_trade(dataset([(T0, 100, {(CALL, 105.0): 1.00, (CALL, 110.0): 0.40,
+                                            (PUT, 95.0): 1.00, (PUT, 90.0): 0.40}),
+                                 (H1, 107, {(CALL, 105.0): 2.00}),
+                                 (H2, 104, {(CALL, 105.0): 0.80}), (CLOSE, 100)]),
+                        cfg(strategy="iron_condor", offset_pct=5, stop_loss_pct=None, take_profit_pct=None))
+        self.assertEqual(res["levels"]["hedge_strikes"],
+                         [{"strike": 105.0, "when": "above", "buys": "CALL"},
+                          {"strike": 95.0, "when": "below", "buys": "PUT"}])
+        sub = res["subtrades"][0]
+        # Sub: -205.65 + 75 - 0.65 = -131.30. Condor keeps 97.40. Total -33.90.
+        self.assertEqual((sub["leg"], sub["pnl"]), ("Long call 105", -131.30))
+        self.check(res, -33.90, "expiry settlement")
 
     def test_strike_snaps_to_nearest_listed(self):
         # 100 x 1.03 = 103, and the nearest listed strike is 105.
@@ -239,7 +255,7 @@ class BacktestServerTests(unittest.TestCase):
         self.assertEqual(meta["expiries"], ["2025-01-10"])
         r = client.post("/api/backtest", json={"entry": "2025-01-06T09:00", "expiry": "2025-01-10",
                                                "strategy": "long_call", "sizing_mode": "contracts",
-                                               "sizing_value": 1, "hedge_loss_pct": 25})
+                                               "sizing_value": 1})
         self.assertEqual(r.status_code, 200)
         self.assertAlmostEqual(r.json()["summary"]["net_pnl"], 794.35, places=2)
         bad = client.post("/api/backtest", json={"entry": "2025-01-06T09:30", "expiry": "2025-01-10"})

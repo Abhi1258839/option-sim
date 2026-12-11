@@ -77,7 +77,7 @@ function btRender() {
     stat("Entry premium / share", px(s.entry_premium)),
     stat("Capital at risk", money(s.capital_at_risk)),
     stat("Stop / target", `${bt.levels.stop_at == null ? "off" : money(bt.levels.stop_at)} / ${bt.levels.target_at == null ? "off" : money(bt.levels.target_at)}`),
-    stat("Subtrade at", bt.levels.hedge_at == null ? "off" : money(bt.levels.hedge_at)),
+    stat("Subtrade when", bt.levels.hedge_strikes.length ? bt.levels.hedge_strikes.map((h) => `${h.when} ${h.strike}`).join(", ") : "off"),
     stat("Underlying now", px(now.underlying)),
     stat(done ? "Final net P&L" : "Net P&L now", signed(now.net), now.net >= 0 ? "pos" : "neg"),
   ];
@@ -192,7 +192,6 @@ async function btRun() {
     expiry: $("bt-expiry").value,
     strategy: $("bt-strategy").value,
     offset_pct: btNum("bt-offset") ?? 0,
-    width_pct: btNum("bt-width") ?? 5,
     capital: btNum("bt-capital") ?? 100000,
     sizing_mode: $("bt-sizing").value,
     sizing_value: btNum("bt-size") ?? 1,
@@ -200,8 +199,6 @@ async function btRun() {
     take_profit_pct: btNum("bt-target"),
     trailing_stop_pct: btNum("bt-trail"),
     time_exit_hours: btNum("bt-time"),
-    hedge_loss_pct: btNum("bt-hedge"),
-    max_subtrades: btNum("bt-maxsubs") ?? 3,
     commission: btNum("bt-comm") ?? 0,
     slippage: btNum("bt-slip") ?? 0,
   };

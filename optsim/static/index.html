@@ -20,7 +20,6 @@
         <label>Expiry <select id="bt-expiry"></select></label>
         <label>Strategy <select id="bt-strategy"></select></label>
         <label>Strike offset (%) <input id="bt-offset" type="number" step="0.5" value="5"></label>
-        <label>Spread width (% of price) <input id="bt-width" type="number" step="0.5" min="0.5" value="5"></label>
         <label>Capital <input id="bt-capital" type="number" step="1000" min="100" value="100000"></label>
         <label>Sizing
           <select id="bt-sizing">
@@ -33,8 +32,6 @@
         <label>Take profit (% of risk, blank = off) <input id="bt-target" type="number" step="5" min="0" value="100"></label>
         <label>Trailing stop (% of risk, blank = off) <input id="bt-trail" type="number" step="5" min="0"></label>
         <label>Time exit (hours before expiry, blank = off) <input id="bt-time" type="number" step="1" min="0"></label>
-        <label>Open a subtrade at loss of (% of risk, blank = off) <input id="bt-hedge" type="number" step="5" min="0" value="25"></label>
-        <label>Max subtrades <input id="bt-maxsubs" type="number" step="1" min="0" value="3"></label>
         <label>Commission per contract per leg <input id="bt-comm" type="number" step="0.05" min="0" value="0.65"></label>
         <label>Slippage per share <input id="bt-slip" type="number" step="0.01" min="0" value="0.05"></label>
       </div>
@@ -45,7 +42,7 @@
         <button id="bt-end" class="secondary">Jump to exit</button>
         <span id="bt-clock" class="muted"></span>
       </div>
-      <div class="hint">Strike = entry price x (1 + offset / 100), snapped to the nearest listed strike. Every hour the trade reads that hour's option prices from the dataset. The dataset lists each expiry on only one or two days, so on other hours a held contract is priced with the dataset's own formula at that hour's listed vol, and the hour is marked "filled". It first checks the main trade: stop loss, take profit, trailing stop, then time exit. The first one hit closes the main trade and its subtrades. Next it checks subtrades. When the loss reaches the subtrade level and the price has moved against the trade, it buys a protective option at the strike nearest the price, with no more contracts than the main trade and a cost no higher than the main trade's capital at risk. When the price recovers past the entry, it sells it. If nothing closes the trade, it settles at expiry at intrinsic value. Levels are percentages of the capital at risk.</div>
+      <div class="hint">Strike = entry price x (1 + offset / 100), snapped to the nearest listed strike. Every hour the trade reads that hour's option prices from the dataset. The dataset lists each expiry on only one or two days, so on other hours a held contract is priced with the dataset's own formula at that hour's listed vol, and the hour is marked "filled". It first checks the main trade: stop loss, take profit, trailing stop, then time exit. The first one hit closes the main trade and its subtrades. Next it checks subtrades, using the trade's strike as the risk line. For a long call or bull call spread, when the price falls below the long call's strike it buys a put at that strike, and sells it when the price is back above. Long puts and bear put spreads do the mirror with a call. An iron condor hedges the short strike the price crosses. A subtrade buys no more contracts than the main trade and costs no more than the main trade's capital at risk. If nothing closes the trade, it settles at expiry at intrinsic value. Levels are percentages of the capital at risk.</div>
       <div id="bt-summary" class="stats"></div>
       <h3>Underlying price</h3>
       <svg id="bt-chart-price" viewBox="0 0 800 200" preserveAspectRatio="none"></svg>

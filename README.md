@@ -76,14 +76,14 @@ reads the dataset and never changes it or the account.
   trailing stop, time exit. The first one hit closes the main trade and its subtrades at
   that hour's prices, minus slippage and commission. If none hits, everything settles at
   expiry at intrinsic value with no costs.
-- **Subtrades.** A subtrade belongs to the main trade. When the loss reaches the subtrade
-  level and the price has moved against the trade, it buys a protective option (a put for
-  bullish trades, a call for bearish ones, the threatened side for an iron condor) at the
-  listed strike nearest the price. When the price recovers past the entry price, it sells
-  that option on its own. Up to the max subtrades, one open at a time. A subtrade buys no
-  more contracts than the main trade, and its premium cost is capped at the main trade's
-  capital at risk. If one contract costs more than that, no subtrade is opened.
-- **Levels.** Stop, target, trail and subtrade levels are percentages of the capital at
+- **Subtrades.** A subtrade belongs to the main trade, and the trade's strike is its risk
+  line. A long call or bull call spread watches its long call's strike: when the price falls
+  below it, it buys a put at that strike, and sells the put when the price is back above.
+  A long put or bear put spread does the mirror with a call. An iron condor watches both
+  short strikes and buys an option on the side the price crosses. Up to 3 subtrades, one open
+  at a time. A subtrade buys no more contracts than the main trade, and its premium cost is
+  capped at the main trade's capital at risk. If one contract costs more, none is opened.
+- **Levels.** Stop, target and trail levels are percentages of the capital at
   risk, which is the worst expiry loss after the entry cash flow.
 - **Results.** Summary, three charts (underlying, position premium, hourly net P&L), the
   decision log with each Main and Sub row, the subtrades table, every hour's prices, and

@@ -78,7 +78,7 @@ class TradeConfig:
     take_profit_pct: Optional[float] = 100.0
     trailing_stop_pct: Optional[float] = None
     time_exit_hours: Optional[float] = None  # close when this close to expiry
-    hedge_loss_pct: Optional[float] = None  # open a subtrade when the loss reaches this
+    subtrades: bool = True  # hedge when the price crosses the trade's strike
     max_subtrades: int = 3
     commission: float = 0.65  # per contract per leg, each fill
     slippage: float = 0.05  # per share, against you on each fill
@@ -275,7 +275,7 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
     stop_at = None if cfg.stop_loss_pct is None else -cfg.stop_loss_pct / 100.0 * base
     target_at = None if cfg.take_profit_pct is None else cfg.take_profit_pct / 100.0 * base
     trail = None if cfg.trailing_stop_pct is None else cfg.trailing_stop_pct / 100.0 * base
-    hedge_at = None if cfg.hedge_loss_pct is None else -cfg.hedge_loss_pct / 100.0 * base
+    triggers = hedge_triggers(cfg.strategy, legs) if cfg.subtrades else []
 
     ticks: List[dict] = []
     log: List[dict] = []
@@ -354,10 +354,9 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
             exit_info = (snap, spot, reason[0], reason[1], premium, cash())
             break
 
-        # Subtrades. First close any whose reason has gone: the price is back past entry.
+        # Subtrades. First close any whose reason has gone: the price is back across the strike.
         for leg in [l for l in legs if l.sub]:
-            recovered = spot >= s0 if leg.kind == PUT else spot <= s0
-            if not recovered:
+            if _crossed(leg.kind, leg.strike, spot):
                 continue
             p = read(snap, leg)
             x = exit_fill(leg, p)
@@ -369,21 +368,21 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
                           "cash": round(x * MULTIPLIER * leg.qty - comm * leg.qty, 2)})
             legs.remove(leg)
             sub_pnl = sum(f["cash"] for f in fills if f["trade"] == leg.trade)
-            subs[leg.sub].update(closed=_iso(snap.timestamp), close_reason="price recovered",
+            subs[leg.sub].update(closed=_iso(snap.timestamp), close_reason="price back across the strike",
                                  pnl=round(sub_pnl, 2))
             _, premium, net = state(snap)
             add_log(snap, spot, "CLOSE SUB",
-                    f"Underlying {spot:.2f} is back past the entry price {s0:.2f}, so the "
+                    f"Underlying {spot:.2f} is back {'above' if leg.kind == PUT else 'below'} "
+                    f"the strike {leg.strike:g}, so the "
                     f"protective {leg.kind.lower()} {leg.strike:g} is sold at {x:.2f}. "
                     f"Subtrade P&L {sub_pnl:+,.2f}", premium, net, trade=leg.trade)
 
-        # Then open a subtrade if the loss calls for one and none is open.
-        if (hedge_at is not None and net <= hedge_at and len(subs) < cfg.max_subtrades
-                and not any(l.sub for l in legs)):
+        # Then open a subtrade when the price crosses the trade's strike and none is open.
+        hit = [(k, K) for k, K in triggers if _crossed(k, K, spot)]
+        if hit and len(subs) < cfg.max_subtrades and not any(l.sub for l in legs):
             n = len(subs) + 1
-            hedge = _hedge_leg(cfg.strategy, snap, cfg.expiry, spot, s0, legs, n)
-            if hedge is None:
-                continue
+            kind, strike = hit[0]
+            hedge = Leg(kind, 1, strike, sub=n)
             # Size the subtrade: no more contracts than the main trade, and its cost
             # may not exceed the main trade's capital at risk.
             hp = read(snap, hedge)
@@ -409,7 +408,8 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
                        "close_reason": None, "pnl": None}
             _, premium, net = state(snap)
             add_log(snap, spot, "OPEN SUB",
-                    f"Main trade loss reached the hedge level {hedge_at:,.2f}, so bought {hedge.qty} x "
+                    f"Underlying {spot:.2f} crossed {'below' if kind == PUT else 'above'} the strike "
+                    f"{strike:g}, so bought {hedge.qty} x "
                     f"{hedge.kind.lower()} {hedge.strike:g} at {entry_fill[hedge.key]:.2f} as protection "
                     f"(cost {entry_fill[hedge.key] * MULTIPLIER * hedge.qty:,.2f}, capped at the main "
                     f"trade's risk {base:,.2f})",
@@ -473,32 +473,30 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
         "levels": {"stop_at": None if stop_at is None else round(stop_at, 2),
                    "target_at": None if target_at is None else round(target_at, 2),
                    "trail": None if trail is None else round(trail, 2),
-                   "hedge_at": None if hedge_at is None else round(hedge_at, 2)},
+                   "hedge_strikes": [{"strike": K, "when": "below" if k == PUT else "above",
+                                      "buys": k} for k, K in triggers]},
         "ticks": ticks,
         "log": log,
         "fills": fills,
     }
 
 
-def _hedge_leg(strategy, snap, expiry, spot, s0, legs, n) -> Optional[Leg]:
-    """A protective option at the listed strike nearest the current price.
+def hedge_triggers(strategy: str, legs: List[Leg]):
+    """The strikes that trigger a subtrade, as (option to buy, strike).
 
-    Bullish trades (long call, bull call spread) buy a put. Bearish trades (long put,
-    bear put spread) buy a call. An iron condor buys on the side the price has moved to.
+    A PUT entry means: when the price falls below the strike, buy a put at that strike.
+    A CALL entry means: when the price rises above the strike, buy a call at that strike.
+    Bullish trades watch their long call's strike, bearish trades their long put's strike,
+    and an iron condor watches both short strikes.
     """
-    # Only while the price has moved against the trade; a recovery is what closes it.
     if strategy in ("long_call", "bull_call_debit"):
-        kind = PUT if spot < s0 else None
-    elif strategy in ("long_put", "bear_put_debit"):
-        kind = CALL if spot > s0 else None
-    else:
-        kind = PUT if spot < s0 else CALL if spot > s0 else None
-    if kind is None:
-        return None
-    # The held expiry is often not listed this hour; then use the hour's listed strike grid.
-    strikes = _strikes(snap, expiry, kind) or sorted({k for (_, k, o) in snap.quotes if o == kind})
-    held = {(l.kind, l.strike) for l in legs}
-    free = [k for k in strikes if (kind, k) not in held]
-    if not free:
-        return None
-    return Leg(kind, 1, _nearest(free, spot), sub=n)
+        return [(PUT, next(l.strike for l in legs if l.kind == CALL and l.side > 0))]
+    if strategy in ("long_put", "bear_put_debit"):
+        return [(CALL, next(l.strike for l in legs if l.kind == PUT and l.side > 0))]
+    return [(CALL, next(l.strike for l in legs if l.kind == CALL and l.side < 0)),
+            (PUT, next(l.strike for l in legs if l.kind == PUT and l.side < 0))]
+
+
+def _crossed(kind: str, strike: float, spot: float) -> bool:
+    """True while the price is on the losing side of a trigger strike."""
+    return spot < strike if kind == PUT else spot > strike
