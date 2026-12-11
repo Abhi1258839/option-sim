@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -13,6 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .portfolio import OrderError
+from .backtest import STRATEGIES as BACKTEST_STRATEGIES
+from .backtest import TradeConfig, default_expiry, listed_expiries, run_trade
 from .simulation import Simulation
 from .strategies import list_strategies
 
@@ -49,6 +51,30 @@ class StrategyIn(BaseModel):
     run: bool = False
     at: Optional[str] = Field(None, max_length=32)
     rules: RulesIn = Field(default_factory=RulesIn)
+
+
+class BacktestIn(BaseModel):
+    entry: str = Field(..., max_length=32)
+    expiry: date
+    strategy: str = Field("long_call", max_length=40)
+    offset_pct: float = Field(0.0, ge=-50, le=50)
+    width_pct: float = Field(5.0, gt=0, le=50)
+    capital: float = Field(100_000.0, gt=0, le=1e9)
+    sizing_mode: str = Field("percent", pattern="^(percent|contracts)$")
+    sizing_value: float = Field(10.0, gt=0, le=1_000_000)
+    stop_loss_pct: Optional[float] = Field(50.0, ge=0, le=10_000)
+    take_profit_pct: Optional[float] = Field(100.0, ge=0, le=10_000)
+    trailing_stop_pct: Optional[float] = Field(None, ge=0, le=10_000)
+    time_exit_hours: Optional[float] = Field(None, ge=0, le=24 * 365)
+    commission: float = Field(0.65, ge=0, le=100)
+    slippage: float = Field(0.05, ge=0, le=100)
+
+
+def _parse_ts(text: str) -> datetime:
+    try:
+        return datetime.fromisoformat(text)
+    except ValueError:
+        raise OrderError("time must look like 2025-03-03T10:00")
 
 
 def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
@@ -111,6 +137,39 @@ def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
             batch = sim.open_strategy(body.name, body.contracts, body.expiry, body.run, body.at,
                                          body.rules.model_dump())
             return {"batch": batch, "status": sim.status()}
+
+    @app.get("/api/backtest/meta")
+    def backtest_meta(entry: Optional[str] = Query(None, max_length=32)):
+        with lock:
+            ds = state["sim"].dataset
+        ts = _parse_ts(entry) if entry else ds.snapshots[0].timestamp
+        expiries = listed_expiries(ds, ts)
+        snap = ds.snapshots[ds.index_at_or_after(ts)]
+        best = default_expiry(expiries, ts)
+        return {
+            "symbol": ds.underlying_symbol,
+            "start": ds.snapshots[0].timestamp.isoformat(timespec="minutes"),
+            "end": ds.snapshots[-1].timestamp.isoformat(timespec="minutes"),
+            "entry": ts.isoformat(timespec="minutes"),
+            "underlying": None if snap.underlying is None else round(snap.underlying, 4),
+            "expiries": [e.isoformat() for e in expiries],
+            "default_expiry": best.isoformat() if best else None,
+            "strategies": [{"name": k, "label": v} for k, v in BACKTEST_STRATEGIES.items()],
+        }
+
+    @app.post("/api/backtest")
+    def backtest(body: BacktestIn):
+        with lock:
+            ds = state["sim"].dataset
+        cfg = TradeConfig(
+            entry=_parse_ts(body.entry), expiry=body.expiry, strategy=body.strategy,
+            offset_pct=body.offset_pct, capital=body.capital, sizing_mode=body.sizing_mode,
+            sizing_value=body.sizing_value, stop_loss_pct=body.stop_loss_pct,
+            take_profit_pct=body.take_profit_pct, trailing_stop_pct=body.trailing_stop_pct,
+            time_exit_hours=body.time_exit_hours, commission=body.commission,
+            slippage=body.slippage, width_pct=body.width_pct,
+        )
+        return run_trade(ds, cfg)
 
     @app.post("/api/reset")
     def reset():

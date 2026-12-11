@@ -14,6 +14,52 @@
   </header>
   <main>
     <section class="panel">
+      <h2>Single-trade backtest</h2>
+      <div class="trade-form">
+        <label>Entry time <input id="bt-entry" type="datetime-local" step="3600"></label>
+        <label>Expiry <select id="bt-expiry"></select></label>
+        <label>Strategy <select id="bt-strategy"></select></label>
+        <label>Strike offset (%) <input id="bt-offset" type="number" step="0.5" value="5"></label>
+        <label>Spread width (% of price) <input id="bt-width" type="number" step="0.5" min="0.5" value="5"></label>
+        <label>Capital <input id="bt-capital" type="number" step="1000" min="100" value="100000"></label>
+        <label>Sizing
+          <select id="bt-sizing">
+            <option value="percent">% of capital at risk</option>
+            <option value="contracts">Fixed contracts</option>
+          </select>
+        </label>
+        <label>Size <input id="bt-size" type="number" step="1" min="1" value="10"></label>
+        <label>Stop loss (% of risk, blank = off) <input id="bt-stop" type="number" step="5" min="0" value="50"></label>
+        <label>Take profit (% of risk, blank = off) <input id="bt-target" type="number" step="5" min="0" value="100"></label>
+        <label>Trailing stop (% of risk, blank = off) <input id="bt-trail" type="number" step="5" min="0"></label>
+        <label>Time exit (hours before expiry, blank = off) <input id="bt-time" type="number" step="1" min="0"></label>
+        <label>Commission per contract per leg <input id="bt-comm" type="number" step="0.05" min="0" value="0.65"></label>
+        <label>Slippage per share <input id="bt-slip" type="number" step="0.01" min="0" value="0.05"></label>
+      </div>
+      <div class="controls" style="margin-top:10px">
+        <button id="bt-run" class="buy">Run trade</button>
+        <button id="bt-next">Next hour</button>
+        <button id="bt-play">Play</button>
+        <button id="bt-end" class="secondary">Jump to exit</button>
+        <span id="bt-clock" class="muted"></span>
+      </div>
+      <div class="hint">Strike = entry price x (1 + offset / 100). Every hour each leg is priced with Black-Scholes at that hour's listed implied vol, and the rules are checked in this order: stop loss, take profit, trailing stop, time exit. The first rule hit closes the trade at that hour's price. If none hits, it settles at expiry at intrinsic value. Stops and targets are percentages of the capital at risk.</div>
+      <div id="bt-summary" class="stats"></div>
+      <h3>Underlying price</h3>
+      <svg id="bt-chart-price" viewBox="0 0 800 200" preserveAspectRatio="none"></svg>
+      <h3>Position premium (per share)</h3>
+      <svg id="bt-chart-prem" viewBox="0 0 800 200" preserveAspectRatio="none"></svg>
+      <h3>Net P&amp;L, hourly</h3>
+      <svg id="bt-chart-pnl" viewBox="0 0 800 200" preserveAspectRatio="none"></svg>
+      <h3>Decision log</h3>
+      <div class="table-wrap"><table id="bt-log"></table></div>
+      <h3>Hour by hour (latest first)</h3>
+      <div class="table-wrap"><table id="bt-ticks"></table></div>
+      <h3>Transactions</h3>
+      <div class="table-wrap"><table id="bt-fills"></table></div>
+    </section>
+
+    <section class="panel">
       <div class="controls">
         <button data-step="1">Step +1</button>
         <button data-step="5">Step +5</button>
@@ -115,5 +161,6 @@
     <div id="msg" class="msg" role="status"></div>
   </main>
   <script src="/static/app.js"></script>
+  <script src="/static/backtest.js"></script>
 </body>
 </html>

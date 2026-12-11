@@ -38,6 +38,7 @@ class OptionQuote:
     ask: Optional[float]
     source: str
     is_synthetic: bool
+    iv: Optional[float] = None  # implied volatility when the source lists it
 
     @property
     def key(self) -> ContractKey:
@@ -83,6 +84,7 @@ class SyntheticCsvProvider:
                 ask=None,
                 source="synthetic",
                 is_synthetic=True,
+                iv=_opt_float(row.get("implied_vol", "")),
             )
 
 
@@ -171,6 +173,8 @@ class Dataset:
             raise ValueError("no quotes loaded")
         self.label = label
         self.is_synthetic = is_synthetic
+        self.rate = rate
+        self.dividend_yield = dividend_yield
         self.underlying_symbol = symbol
         self.snapshots = [
             Snapshot(ts, grouped[ts], estimate_underlying(ts, grouped[ts], rate, dividend_yield))

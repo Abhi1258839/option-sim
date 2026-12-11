@@ -52,6 +52,30 @@ Run the tests with `pip install -r requirements.txt -r requirements-dev.txt` and
 
 The expanded synthetic file is committed, so the hosted app has data. The original synthetic file and the SPY sample are not in git. Copy them into `data/` yourself if you need them.
 
+## Single-trade backtest
+
+The panel at the top of the page backtests one trade on the loaded hourly dataset. It
+reads the dataset and never changes it or the account.
+
+- **Setup.** Entry time (any hourly snapshot), expiry (defaults to the listed expiry
+  nearest 60 days out), strategy, strike offset, spread width, capital, position sizing
+  (percent of capital at risk, or fixed contracts), stop loss, take profit, trailing stop,
+  time exit, commission per contract per leg, and slippage per share.
+- **Strategies.** Long call, long put, bull call debit spread, bear put debit spread,
+  iron condor. The main strike is entry price x (1 + offset / 100). Spreads add a leg one
+  width away. The iron condor sells at +offset and -offset and buys wings one width out.
+- **Pricing.** Each hour, every leg is priced with Black-Scholes at that hour's listed
+  implied vol (nearest listed strike, same expiry and type) and the dataset's rate and
+  dividend yield. Greeks are reported per position.
+- **Rules.** Checked every hour in this order: stop loss, take profit, trailing stop,
+  time exit. The first one hit closes the trade at that hour's price, minus slippage and
+  commission. If none hits, the trade settles at expiry at intrinsic value with no costs.
+  Stops, targets and the trail are percentages of the capital at risk (the worst expiry
+  loss after the entry cash flow).
+- **Results.** Summary, three charts (underlying, position premium, hourly net P&L), the
+  decision log, every hour's state with Greeks, and every fill. Next hour, Play and Jump to
+  exit step through the trade one hour at a time.
+
 ## How it works
 
 - **Clock.** The app only moves forward. Step +1 advances one snapshot, Step +5
@@ -115,6 +139,7 @@ optsim/
   server.py       FastAPI app: JSON API and static files
   static/         plain HTML, CSS and JavaScript UI
   strategies.py   multi-leg templates and the expiry payoff formula
+  backtest.py     single-trade backtest: Black-Scholes, Greeks, hourly risk rules
 tests/            unittest suite (engine, strategies and FastAPI endpoints)
 ```
 
