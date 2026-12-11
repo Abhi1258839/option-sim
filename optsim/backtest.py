@@ -91,6 +91,7 @@ class Leg:
     side: int  # +1 long, -1 short
     strike: float
     sub: int = 0  # 0 for the main trade, n for subtrade n
+    qty: int = 0  # contracts held on this leg
 
     @property
     def key(self):
@@ -216,7 +217,8 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
     fills: List[dict] = []
     entry_fill = {}
 
-    def open_leg(snap, leg, qty, action):
+    def open_leg(snap, leg, action):
+        qty = leg.qty
         price = read(snap, leg)
         if price is None:
             raise OrderError(f"No price in the data for {leg.label} at {_iso(snap.timestamp)}")
@@ -256,7 +258,8 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
         raise OrderError(f"Capital at risk {base:,.2f} is more than the capital {cfg.capital:,.2f}")
 
     for leg in legs:
-        open_leg(entry_snap, leg, qty, "open")
+        leg.qty = qty
+        open_leg(entry_snap, leg, "open")
 
     def cash() -> float:
         return sum(f["cash"] for f in fills)
@@ -264,8 +267,8 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
     def state(snap):
         """Read every leg's price at this hour; net P&L if closed now, after costs."""
         prices = [read(snap, leg) for leg in legs]
-        value = sum(l.side * exit_fill(l, p) for l, p in zip(legs, prices)) * MULTIPLIER * qty
-        net = cash() + value - comm * qty * len(legs)
+        value = sum(l.side * exit_fill(l, p) * l.qty for l, p in zip(legs, prices)) * MULTIPLIER
+        net = cash() + value - comm * sum(l.qty for l in legs)
         premium = sum(l.side * p for l, p in zip(legs, prices))
         return prices, premium, net
 
@@ -309,9 +312,9 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
             for leg, v in zip(legs, values):
                 fills.append({"timestamp": _iso(snap.timestamp), "trade": leg.trade,
                               "action": "settle", "leg": leg.label,
-                              "side": "SELL" if leg.side > 0 else "BUY", "qty": qty,
+                              "side": "SELL" if leg.side > 0 else "BUY", "qty": leg.qty,
                               "data_price": round(v, 4), "source": "intrinsic", "price": round(v, 4), "commission": 0.0,
-                              "slippage": 0.0, "cash": round(leg.side * v * MULTIPLIER * qty, 2)})
+                              "slippage": 0.0, "cash": round(leg.side * v * MULTIPLIER * leg.qty, 2)})
             net = cash()
             premium = sum(l.side * v for l, v in zip(legs, values))
             peak = max(peak, net)
@@ -343,11 +346,11 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
             for leg, p in zip(legs, prices):
                 x = exit_fill(leg, p)
                 fills.append({"timestamp": _iso(snap.timestamp), "trade": leg.trade, "action": "close", "leg": leg.label,
-                              "side": "SELL" if leg.side > 0 else "BUY", "qty": qty,
+                              "side": "SELL" if leg.side > 0 else "BUY", "qty": leg.qty,
                               "data_price": round(p, 4), "source": source.get(leg.key), "price": round(x, 4),
-                              "commission": round(comm * qty, 2),
-                              "slippage": round(abs(x - p) * MULTIPLIER * qty, 2),
-                              "cash": round(leg.side * x * MULTIPLIER * qty - comm * qty, 2)})
+                              "commission": round(comm * leg.qty, 2),
+                              "slippage": round(abs(x - p) * MULTIPLIER * leg.qty, 2),
+                              "cash": round(leg.side * x * MULTIPLIER * leg.qty - comm * leg.qty, 2)})
             exit_info = (snap, spot, reason[0], reason[1], premium, cash())
             break
 
@@ -359,11 +362,11 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
             p = read(snap, leg)
             x = exit_fill(leg, p)
             fills.append({"timestamp": _iso(snap.timestamp), "trade": leg.trade, "action": "close",
-                          "leg": leg.label, "side": "SELL", "qty": qty,
+                          "leg": leg.label, "side": "SELL", "qty": leg.qty,
                           "data_price": round(p, 4), "source": source.get(leg.key), "price": round(x, 4),
-                          "commission": round(comm * qty, 2),
-                          "slippage": round(abs(x - p) * MULTIPLIER * qty, 2),
-                          "cash": round(x * MULTIPLIER * qty - comm * qty, 2)})
+                          "commission": round(comm * leg.qty, 2),
+                          "slippage": round(abs(x - p) * MULTIPLIER * leg.qty, 2),
+                          "cash": round(x * MULTIPLIER * leg.qty - comm * leg.qty, 2)})
             legs.remove(leg)
             sub_pnl = sum(f["cash"] for f in fills if f["trade"] == leg.trade)
             subs[leg.sub].update(closed=_iso(snap.timestamp), close_reason="price recovered",
@@ -381,18 +384,35 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
             hedge = _hedge_leg(cfg.strategy, snap, cfg.expiry, spot, s0, legs, n)
             if hedge is None:
                 continue
+            # Size the subtrade: no more contracts than the main trade, and its cost
+            # may not exceed the main trade's capital at risk.
+            hp = read(snap, hedge)
+            if hp is None:
+                continue
+            per = buy_fill(snap, hedge, hp) * MULTIPLIER  # premium paid per contract
+            hedge.qty = min(qty, int(base // per)) if per > 0 else qty
+            if hedge.qty < 1:
+                if not any(e["action"] == "NO SUB" for e in log):
+                    add_log(snap, spot, "NO SUB",
+                            f"One {hedge.kind.lower()} {hedge.strike:g} costs {per:,.2f}, more than the "
+                            f"main trade's capital at risk {base:,.2f}, so no subtrade is opened",
+                            premium, net, trade=hedge.trade)
+                continue
             try:
-                open_leg(snap, hedge, qty, "open")
+                open_leg(snap, hedge, "open")
             except OrderError:
                 continue
             legs.append(hedge)
             subs[n] = {"trade": hedge.trade, "leg": hedge.label, "opened": _iso(snap.timestamp),
+                       "qty": hedge.qty, "cost": round(entry_fill[hedge.key] * MULTIPLIER * hedge.qty, 2),
                        "fill": round(entry_fill[hedge.key], 4), "closed": None,
                        "close_reason": None, "pnl": None}
             _, premium, net = state(snap)
             add_log(snap, spot, "OPEN SUB",
-                    f"Main trade loss reached the hedge level {hedge_at:,.2f}, so bought {qty} x "
-                    f"{hedge.kind.lower()} {hedge.strike:g} at {entry_fill[hedge.key]:.2f} as protection",
+                    f"Main trade loss reached the hedge level {hedge_at:,.2f}, so bought {hedge.qty} x "
+                    f"{hedge.kind.lower()} {hedge.strike:g} at {entry_fill[hedge.key]:.2f} as protection "
+                    f"(cost {entry_fill[hedge.key] * MULTIPLIER * hedge.qty:,.2f}, capped at the main "
+                    f"trade's risk {base:,.2f})",
                     premium, net, trade=hedge.trade)
 
     if exit_info is None:
@@ -401,11 +421,11 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
         for leg, p in zip(legs, prices):
             x = exit_fill(leg, p)
             fills.append({"timestamp": _iso(snap.timestamp), "trade": leg.trade, "action": "close", "leg": leg.label,
-                          "side": "SELL" if leg.side > 0 else "BUY", "qty": qty,
+                          "side": "SELL" if leg.side > 0 else "BUY", "qty": leg.qty,
                           "data_price": round(p, 4), "source": source.get(leg.key), "price": round(x, 4),
-                          "commission": round(comm * qty, 2),
-                          "slippage": round(abs(x - p) * MULTIPLIER * qty, 2),
-                          "cash": round(leg.side * x * MULTIPLIER * qty - comm * qty, 2)})
+                          "commission": round(comm * leg.qty, 2),
+                          "slippage": round(abs(x - p) * MULTIPLIER * leg.qty, 2),
+                          "cash": round(leg.side * x * MULTIPLIER * leg.qty - comm * leg.qty, 2)})
         exit_info = (snap, spot, "end of data",
                      "The data ends before expiry, so the trade is closed at the last hour.",
                      premium, cash())

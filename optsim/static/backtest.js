@@ -122,14 +122,16 @@ function btRender() {
       el("td", { text: t.note || "" }),
     ])), "Run a trade to see it hour by hour");
 
-  btTable("bt-subs", ["Subtrade", "Leg", "Opened", "Fill", "Closed", "Why closed", "P&L"],
+  btTable("bt-subs", ["Subtrade", "Leg", "Opened", "Qty", "Fill", "Cost", "Closed", "Why closed", "P&L"],
     bt.subtrades.filter((r) => r.opened <= now.timestamp).map((r) => {
       const closed = r.closed && r.closed <= now.timestamp;
       return el("tr", {}, [
         el("td", { class: "l", text: r.trade }),
         el("td", { text: r.leg }),
         el("td", { text: r.opened.replace("T", " ") }),
+        el("td", { text: String(r.qty) }),
         el("td", { text: px(r.fill) }),
+        el("td", { text: money(r.cost) }),
         el("td", { text: closed ? r.closed.replace("T", " ") : "open" }),
         el("td", { text: closed ? r.close_reason : "" }),
         el("td", { class: closed && r.pnl >= 0 ? "pos" : closed ? "neg" : "", text: closed ? signed(r.pnl) : "" }),

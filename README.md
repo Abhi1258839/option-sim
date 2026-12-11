@@ -80,7 +80,9 @@ reads the dataset and never changes it or the account.
   level and the price has moved against the trade, it buys a protective option (a put for
   bullish trades, a call for bearish ones, the threatened side for an iron condor) at the
   listed strike nearest the price. When the price recovers past the entry price, it sells
-  that option on its own. Up to the max subtrades, one open at a time.
+  that option on its own. Up to the max subtrades, one open at a time. A subtrade buys no
+  more contracts than the main trade, and its premium cost is capped at the main trade's
+  capital at risk. If one contract costs more than that, no subtrade is opened.
 - **Levels.** Stop, target, trail and subtrade levels are percentages of the capital at
   risk, which is the worst expiry loss after the entry cash flow.
 - **Results.** Summary, three charts (underlying, position premium, hourly net P&L), the

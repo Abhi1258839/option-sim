@@ -125,6 +125,28 @@ class SingleTradeTests(unittest.TestCase):
         self.assertEqual(sub["pnl"], 294.35)
         self.assertIn("closed with the main trade", sub["close_reason"])
 
+    def test_subtrade_cost_is_capped_at_main_risk(self):
+        # 10 main calls risk 2,050. The 95 put fills at 4.95 + 0.05 = 5.00, so 500 a contract:
+        # floor(2,050 / 500) = 4 puts, not 10. Cost 2,000, under the 2,050 cap.
+        res = run_trade(dataset([ENTRY, (H1, 97, {(CALL, 100.0): 1.40, (PUT, 95.0): 4.95}),
+                                 (CLOSE, 90)]),
+                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25, sizing_value=10))
+        sub = res["subtrades"][0]
+        self.assertEqual((sub["qty"], sub["cost"]), (4, 2000.0))
+        opened = [f for f in res["fills"] if f["trade"] == "Sub 1"][0]
+        self.assertEqual(opened["qty"], 4)
+        # Main: 10 x (-205.65) = -2,056.50. Sub: -2,000 - 2.60 + 4 x 500 = -2.60. Total -2,059.10.
+        self.check(res, -2059.10, "expiry settlement")
+
+    def test_no_subtrade_when_one_contract_costs_more_than_the_risk(self):
+        # One put at 2.95 + 0.05 = 3.00 costs 300, more than the 205 at risk: no subtrade.
+        res = run_trade(dataset([ENTRY, (H1, 97, {(CALL, 100.0): 1.40, (PUT, 95.0): 2.95}),
+                                 (CLOSE, 90)]),
+                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25))
+        self.assertEqual(res["subtrades"], [])
+        self.assertEqual([e["action"] for e in res["log"]], ["ENTER", "NO SUB", "EXIT"])
+        self.check(res, -205.65, "expiry settlement")
+
     def test_no_subtrade_while_price_is_not_against_the_trade(self):
         # Loss from time decay alone, underlying unchanged: no protective put is bought.
         res = run_trade(dataset([ENTRY, (H1, 100, {(CALL, 100.0): 1.40}), (CLOSE, 100)]),
