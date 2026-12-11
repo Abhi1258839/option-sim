@@ -45,7 +45,7 @@
             <option value="PUT">Put</option>
           </select>
         </label>
-        <label>Qty <input id="qty" type="number" min="1" step="1" value="1"></label>
+        <label>Contracts (1 = 100 shares) <input id="qty" type="number" min="1" step="1" value="1"></label>
         <label>Strategy tag <input id="strategy" type="text" maxlength="60" placeholder="e.g. iron condor"></label>
       </div>
       <div class="controls" style="margin-top:10px">
@@ -59,12 +59,27 @@
     </section>
 
     <section class="panel">
+      <h2>Multi-leg strategies</h2>
+      <div class="trade-form">
+        <label>Strategy <select id="strat-pick"></select></label>
+        <label>Contracts (1 = 100 shares) <input id="strat-qty" type="number" min="1" step="1" value="1"></label>
+      </div>
+      <ul id="strat-legs" class="legs"></ul>
+      <div class="controls" style="margin-top:10px">
+        <button id="strat-open" class="buy">Open all legs</button>
+        <button id="strat-run" class="buy">Open and run to expiry</button>
+        <span class="muted">Uses the expiry selected in the chain.</span>
+      </div>
+      <div class="hint">Every leg fills at this snapshot, or none does. Run to expiry steps the clock to the last leg's expiry, then settles anything still open at intrinsic value and reports it.</div>
+    </section>
+
+    <section class="panel">
       <h2>Open positions</h2>
       <div class="table-wrap"><table id="positions"></table></div>
     </section>
 
     <section class="panel">
-      <h2>Net by strategy</h2>
+      <h2>Results by strategy</h2>
       <div class="table-wrap"><table id="strategies"></table></div>
     </section>
 

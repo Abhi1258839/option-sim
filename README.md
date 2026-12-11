@@ -41,7 +41,7 @@ The API docs are at http://127.0.0.1:8765/docs while the app runs.
 Options: `--cash 100000`, `--commission 0.65` (per option contract), `--port`,
 `--file PATH` to use a different CSV.
 
-Run the tests with `pip install -r requirements-dev.txt` and then `python -m unittest discover -s tests`.
+Run the tests with `pip install -r requirements.txt -r requirements-dev.txt` and then `python -m unittest discover -s tests`.
 
 ## Data
 
@@ -63,9 +63,23 @@ The expanded synthetic file is committed, so the hosted app has data. The origin
 - **Fills.** Buys fill at the ask and sells at the bid when the data has them.
   Synthetic rows have only one price, so that price is used for both sides.
   Shares fill at the estimated underlying price with no commission.
-- **Allowed trades.** Long calls and puts, short puts that are cash-secured (the
-  cash must cover strike times 100 per put), and long shares.
-  Naked short calls and short shares are rejected.
+- **Allowed trades.** Any single leg or multi-leg strategy, as long as the account
+  can post the margin. Margin is the worst-case loss of the position at expiry, so a
+  short put costs strike times 100 and a put spread costs only its width. Covered
+  calls need no cash. An uncovered short call is secured at 100 times the underlying
+  price. Short shares are rejected.
+- **Quantity.** The quantity field is in contracts. One contract is 100 shares of the
+  underlying, and a shares trade is entered as contracts too.
+- **Multi-leg strategies.** The "Multi-leg strategies" panel opens every leg of a
+  strategy at the same snapshot, or none of them. Each batch gets its own tag, such as
+  `Iron condor #2`, so its numbers stay exact. "Open and run to expiry" steps the clock
+  to the last leg's expiry. Anything still open then is settled at intrinsic value and
+  reported. Results show trading gains, commissions and net P&L separately.
+  Strategies: long and short call and put, protective put, collar, bull call, bear put,
+  bull put credit, bear call credit, long and short straddle and strangle, long and short
+  butterfly, iron butterfly, iron condor, calendar and diagonal (calls), and 1x2 ratio
+  call and put spreads. The 1x2 ratio call leaves uncovered upside, so it is margined
+  like a naked call.
 - **Expiry.** At the expiry close (16:00), an option settles at intrinsic value
   using the underlying at that close. If the clock jumps past expiry, settlement
   still uses the expiry-close price, not the price where the clock landed.
@@ -79,10 +93,11 @@ The expanded synthetic file is committed, so the hosted app has data. The origin
 optsim/
   data.py         loaders and the OptionQuote record; add vendor feeds here
   portfolio.py    cash, positions, average cost, realized and unrealized P&L
-  simulation.py   clock, order rules, expiry settlement, chain and strategy views
+  simulation.py   clock, strategy books, order rules, expiry settlement, chain and results
   server.py       FastAPI app: JSON API and static files
   static/         plain HTML, CSS and JavaScript UI
-tests/            unittest suite (engine and FastAPI endpoints)
+  strategies.py   multi-leg templates and the expiry payoff formula
+tests/            unittest suite (engine, strategies and FastAPI endpoints)
 ```
 
 ### Adding a real feed later
@@ -94,8 +109,9 @@ does not depend on where the quotes came from.
 ## Limits in this version
 
 - Forward only. There is no rewind.
-- Single-instrument orders only. A multi-leg strategy is several orders.
-- No commissions on shares. No margin model beyond the cash-secured put rule.
+- Strategies are fixed templates at ATM-relative strikes in $5 steps. Custom legs are not supported.
+- Commissions apply per contract per option leg. Shares carry none.
+- Margin is a simple worst-case rule, not a broker's model.
 - Only one dataset per run.
 - Quotes are the single source of truth. A position with no quote on a given
   snapshot is marked at its last known mark.

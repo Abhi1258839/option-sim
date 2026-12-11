@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from .portfolio import OrderError
 from .simulation import Simulation
+from .strategies import list_strategies
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -32,8 +33,15 @@ class OrderIn(BaseModel):
     strategy: str = Field("", max_length=60)
 
 
+class StrategyIn(BaseModel):
+    name: str = Field(..., max_length=40)
+    contracts: int = Field(1, ge=1, le=10_000)
+    expiry: Optional[date] = None
+    run: bool = False
+
+
 def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
-    app = FastAPI(title="Options replay simulator", version="0.2.0")
+    app = FastAPI(title="Options replay simulator", version="0.3.0")
     lock = threading.Lock()
     state = {"sim": sim_factory()}
 
@@ -80,6 +88,17 @@ def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
                 strategy=body.strategy,
             )
             return {"fill": fill, "status": sim.status()}
+
+    @app.get("/api/strategies")
+    def strategies():
+        return {"strategies": list_strategies()}
+
+    @app.post("/api/strategy")
+    def strategy(body: StrategyIn):
+        with lock:
+            sim = state["sim"]
+            batch = sim.open_strategy(body.name, body.contracts, body.expiry, body.run)
+            return {"batch": batch, "status": sim.status()}
 
     @app.post("/api/reset")
     def reset():

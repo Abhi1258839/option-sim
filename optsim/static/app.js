@@ -88,14 +88,17 @@ function renderStatus(s) {
   );
 
   $("strategies").replaceChildren(
-    el("thead", {}, [el("tr", {}, ["Strategy", "Trades", "Net P&L"].map((h, i) =>
+    el("thead", {}, [el("tr", {}, ["Strategy", "Trades", "Trading gains", "Commissions", "Net P&L", "Open"].map((h, i) =>
       el("th", { class: i === 0 ? "l" : "", text: h })))]),
     el("tbody", {}, s.strategies.length === 0
-      ? [el("tr", {}, [el("td", { class: "l muted", colspan: 3, text: "No trades yet" })])]
+      ? [el("tr", {}, [el("td", { class: "l muted", colspan: 6, text: "No trades yet" })])]
       : s.strategies.map((r) => el("tr", {}, [
           el("td", { class: "l", text: r.strategy }),
           el("td", { text: String(r.trades) }),
+          el("td", { class: r.trading_gains >= 0 ? "pos" : "neg", text: signed(r.trading_gains) }),
+          el("td", { text: money(r.commissions) }),
           el("td", { class: r.net >= 0 ? "pos" : "neg", text: signed(r.net) }),
+          el("td", { text: String(r.open_positions) }),
         ]))),
   );
 }
@@ -197,6 +200,41 @@ async function refresh(expiry) {
   syncInstrument();
 }
 
+let strategyList = [];
+
+async function loadStrategies() {
+  const r = await api("/api/strategies");
+  strategyList = r.strategies;
+  $("strat-pick").replaceChildren(...strategyList.map((s) => el("option", { value: s.name, text: s.label })));
+  renderLegs();
+}
+
+function renderLegs() {
+  const s = strategyList.find((x) => x.name === $("strat-pick").value);
+  $("strat-legs").replaceChildren(...(s ? s.legs : []).map((l) => el("li", { text: l })));
+}
+
+async function openStrategy(run) {
+  const body = {
+    name: $("strat-pick").value,
+    contracts: parseInt($("strat-qty").value, 10),
+    expiry: currentExpiry,
+    run,
+  };
+  try {
+    const r = await api("/api/strategy", body);
+    const b = r.batch;
+    const res = b.result;
+    const text = res
+      ? `${b.batch} finished. Trading gains ${signed(res.trading_gains)}, commissions ${money(res.commissions)}, net ${signed(res.net)}.`
+      : `${b.batch} opened with ${b.legs.length} legs at ${px(b.atm)} ATM.`;
+    setMsg(text, "ok");
+    await refresh(currentExpiry);
+  } catch (e) {
+    setMsg(e.message, "err");
+  }
+}
+
 function syncInstrument() {
   const stock = $("instrument").value === "STOCK";
   $("expiry-label").hidden = stock;
@@ -217,7 +255,9 @@ async function step(body) {
 async function placeOrder(order) {
   const qty = parseInt($("qty").value, 10);
   const strategy = $("strategy").value.trim();
-  const body = { side: order.side, qty, strategy, option_type: order.option_type };
+  // The quantity field is in contracts. Shares move 100 per contract.
+  const units = order.option_type === "STOCK" ? qty * 100 : qty;
+  const body = { side: order.side, qty: units, strategy, option_type: order.option_type };
   if (order.option_type !== "STOCK") {
     body.expiry = order.expiry;
     body.strike = order.strike;
@@ -264,5 +304,9 @@ $("reset").addEventListener("click", async () => {
 });
 $("expiry").addEventListener("change", (e) => refresh(e.target.value));
 $("instrument").addEventListener("change", syncInstrument);
+$("strat-pick").addEventListener("change", renderLegs);
+$("strat-open").addEventListener("click", () => openStrategy(false));
+$("strat-run").addEventListener("click", () => openStrategy(true));
 
 refresh(null).catch((e) => setMsg(e.message, "err"));
+loadStrategies().catch((e) => setMsg(e.message, "err"));

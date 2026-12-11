@@ -1,13 +1,21 @@
-"""Forward-only replay: a clock, a portfolio, and the rules that tie them together."""
+"""Forward-only replay: a clock, strategy books, and the rules that tie them together.
+
+The account is the sum of its strategy books. Every trade lands in exactly one book, so
+each batch's P&L stays exact even when two batches trade the same contract. Cash and
+margin are checked on the merged account.
+"""
 
 from __future__ import annotations
 
-from collections import defaultdict
+import copy
 from datetime import date, datetime
 from typing import Dict, List, Optional
 
 from .data import CALL, CLOSE_TIME, PUT, ContractKey, Dataset
-from .portfolio import STOCK, OrderError, Portfolio
+from .portfolio import MULTIPLIER, STOCK, OrderError, Portfolio, Position, margin_required
+from .strategies import STRATEGIES, resolve
+
+UNTAGGED = "(untagged)"
 
 
 def intrinsic_value(option_type: str, strike: float, spot: float) -> float:
@@ -24,11 +32,13 @@ class Simulation:
         commission: float = 0.65,
     ) -> None:
         self.dataset = dataset
-        self.portfolio = Portfolio(starting_cash, commission)
+        self.starting_cash = starting_cash
+        self.commission = commission
         self.index = 0
         self.marks: Dict[ContractKey, float] = {}
-        self.strategy_of: Dict[ContractKey, str] = {}
-        self.settled_by_tag: Dict[str, float] = defaultdict(float)
+        self.books: Dict[str, Portfolio] = {}
+        self.batches: Dict[str, dict] = {}
+        self.batch_count = 0
         self.fills: List[dict] = []
         self.events: List[dict] = []
         self.history: List[dict] = []
@@ -60,6 +70,56 @@ class Simulation:
         self.index = i
         self._process_snapshot()
 
+    # ----- account view ------------------------------------------------
+
+    @property
+    def portfolio(self) -> Portfolio:
+        """The account as one merged book, rebuilt from the strategy books."""
+        merged = Portfolio(self.starting_cash, self.commission)
+        for book in self.books.values():
+            merged.cash += book.cash
+            merged.realized_pnl += book.realized_pnl
+            merged.fees += book.fees
+            for key, pos in book.positions.items():
+                cur = merged.positions.get(key)
+                qty = pos.qty + (cur.qty if cur else 0)
+                if qty == 0:
+                    merged.positions.pop(key, None)
+                    continue
+                cost = pos.avg_price * pos.qty + (cur.avg_price * cur.qty if cur else 0.0)
+                merged.positions[key] = Position(pos.expiry, pos.strike, pos.option_type,
+                                                 qty, cost / qty)
+        return merged
+
+    def _book(self, tag: str) -> Portfolio:
+        book = self.books.get(tag)
+        if book is None:
+            book = self.books[tag] = Portfolio(0.0, self.commission)
+        return book
+
+    def _held_keys(self) -> List[ContractKey]:
+        seen, keys = set(), []
+        for book in self.books.values():
+            for key in book.positions:
+                if key not in seen:
+                    seen.add(key)
+                    keys.append(key)
+        return keys
+
+    def _marks_for(self, portfolio: Portfolio) -> Dict[ContractKey, float]:
+        return {k: self.marks.get(k, p.avg_price) for k, p in portfolio.positions.items()}
+
+    def equity(self) -> float:
+        p = self.portfolio
+        return p.equity(self._marks_for(p))
+
+    def _check_margin(self) -> None:
+        p = self.portfolio
+        required = margin_required({k: pos.qty for k, pos in p.positions.items()},
+                                   self.snapshot.underlying)
+        if p.cash < required:
+            raise OrderError("Not enough cash to secure this trade")
+
     # ----- trading -----------------------------------------------------
 
     def _fill_price(self, quote, side: str) -> float:
@@ -68,6 +128,63 @@ class Simulation:
         if side == "SELL" and quote.bid is not None:
             return quote.bid
         return quote.price
+
+    def _checkpoint(self):
+        return copy.deepcopy(self.books), dict(self.marks), len(self.fills)
+
+    def _restore(self, checkpoint) -> None:
+        self.books, self.marks, n_fills = checkpoint
+        del self.fills[n_fills:]
+
+    def _leg(self, expiry: Optional[date], strike: float, option_type: str,
+             side: str, qty: int, tag: str) -> dict:
+        snap = self.snapshot
+        side = side.upper()
+        if option_type == STOCK:
+            if snap.underlying is None:
+                raise OrderError("No underlying price at this time")
+            key: ContractKey = (None, 0.0, STOCK)
+            price = snap.underlying
+            self.marks[key] = snap.underlying
+        else:
+            if expiry is None:
+                raise OrderError("expiry is required for options")
+            if datetime.combine(expiry, CLOSE_TIME) <= snap.timestamp:
+                raise OrderError("That contract has already expired")
+            key = (expiry, float(strike), option_type)
+            quote = snap.quotes.get(key)
+            if quote is None:
+                raise OrderError("No quote for that contract at this time")
+            price = self._fill_price(quote, side)
+            self.marks[key] = quote.price
+        fill = self._book(tag).trade(snap.timestamp, key, side, qty, price, tag, enforce=False)
+        record = {
+            "timestamp": snap.timestamp.isoformat(timespec="minutes"),
+            "expiry": key[0].isoformat() if key[0] else None,
+            "strike": key[1],
+            "option_type": key[2],
+            "side": fill.side,
+            "qty": fill.qty,
+            "price": fill.price,
+            "commission": round(fill.commission, 2),
+            "strategy": tag,
+            "cash_flow": round(-(1 if fill.side == "BUY" else -1) * fill.qty
+                               * (1 if key[2] == STOCK else MULTIPLIER) * fill.price
+                               - fill.commission, 2),
+        }
+        self.fills.append(record)
+        return record
+
+    def _place_legs(self, legs: List[tuple], tag: str) -> List[dict]:
+        """Place every leg or none. Legs are (expiry, strike, option_type, side, qty)."""
+        checkpoint = self._checkpoint()
+        try:
+            records = [self._leg(e, k, o, s, q, tag) for e, k, o, s, q in legs]
+            self._check_margin()
+        except OrderError:
+            self._restore(checkpoint)
+            raise
+        return records
 
     def place_order(
         self,
@@ -78,52 +195,121 @@ class Simulation:
         qty: int,
         strategy: str = "",
     ) -> dict:
-        option_type = option_type.upper()
-        strategy = (strategy or "").strip()[:60]
-        snap = self.snapshot
-        if option_type == STOCK:
-            if snap.underlying is None:
-                raise OrderError("No underlying price at this time")
-            key: ContractKey = (None, 0.0, STOCK)
-            price = snap.underlying
-        else:
-            if expiry is None:
-                raise OrderError("expiry is required for options")
-            if datetime.combine(expiry, CLOSE_TIME) <= snap.timestamp:
-                raise OrderError("That contract has already expired")
-            key = (expiry, float(strike), option_type)
-            quote = snap.quotes.get(key)
-            if quote is None:
-                raise OrderError("No quote for that contract at this time")
-            price = self._fill_price(quote, side.upper())
-            self.marks[key] = quote.price
-        if key[2] == STOCK:
-            self.marks[key] = snap.underlying
-        fill = self.portfolio.trade(snap.timestamp, key, side, qty, price, strategy)
-        self.strategy_of[key] = strategy
-        record = {
-            "timestamp": snap.timestamp.isoformat(timespec="minutes"),
-            "expiry": key[0].isoformat() if key[0] else None,
-            "strike": key[1],
-            "option_type": key[2],
-            "side": fill.side,
-            "qty": fill.qty,
-            "price": fill.price,
-            "commission": round(fill.commission, 2),
-            "strategy": strategy,
-            "cash_flow": round(-(1 if fill.side == "BUY" else -1) * fill.qty
-                               * (1 if key[2] == STOCK else 100) * fill.price
-                               - fill.commission, 2),
-        }
-        self.fills.append(record)
-        return record
+        tag = (strategy or "").strip()[:60] or UNTAGGED
+        return self._place_legs([(expiry, strike, option_type.upper(), side, qty)], tag)[0]
 
-    # ----- internals ---------------------------------------------------
+    def _live_expiries(self) -> List[date]:
+        snap = self.snapshot
+        return sorted({k[0] for k in snap.quotes
+                       if datetime.combine(k[0], CLOSE_TIME) > snap.timestamp})
+
+    def open_strategy(self, name: str, contracts: int = 1,
+                      expiry: Optional[date] = None, run: bool = False) -> dict:
+        """Open every leg of a strategy at this snapshot, as one batch under its own tag.
+
+        With run=True the clock steps forward to the last leg's expiry, then any position
+        the batch still holds is settled at intrinsic value and reported.
+        """
+        strat = STRATEGIES.get(name)
+        if strat is None:
+            raise OrderError(f"unknown strategy: {name}")
+        if contracts < 1:
+            raise OrderError("contracts must be at least 1")
+        snap = self.snapshot
+        if snap.underlying is None:
+            raise OrderError("No underlying price at this time")
+        live = self._live_expiries()
+        if not live:
+            raise OrderError("No live expiry at this time")
+        if expiry is None:
+            expiry = live[0]
+        elif expiry not in live:
+            raise OrderError("That expiry is not live at this time")
+        strikes = sorted({k[1] for k in snap.quotes if k[0] == expiry})
+        if not strikes:
+            raise OrderError("No quotes for that expiry")
+        atm = min(strikes, key=lambda k: abs(k - snap.underlying))
+        far = None
+        if any(leg.far for leg in strat.legs):
+            later = [e for e in live if e > expiry]
+            if not later:
+                raise OrderError(f"{strat.label} needs a later expiry, and none is listed")
+            far = later[0]
+
+        tag = f"{strat.label} #{self.batch_count + 1}"
+        legs = []
+        for leg in resolve(strat, atm):
+            qty = leg.ratio * contracts
+            if leg.kind == STOCK:
+                legs.append((None, 0.0, STOCK, leg.side, qty))
+            else:
+                legs.append((far if leg.far else expiry, leg.strike, leg.kind, leg.side, qty))
+        fills = self._place_legs(legs, tag)
+
+        self.batch_count += 1
+        batch = {
+            "batch": tag,
+            "strategy": name,
+            "label": strat.label,
+            "contracts": contracts,
+            "expiry": expiry.isoformat(),
+            "far_expiry": far.isoformat() if far else None,
+            "atm": atm,
+            "opened": snap.timestamp.isoformat(timespec="minutes"),
+            "legs": fills,
+            "closed": False,
+            "result": None,
+        }
+        self.batches[tag] = batch
+        if run:
+            self._run_batch(tag)
+        return batch
+
+    def _spot_at_or_before(self, idx: int) -> float:
+        snaps = self.dataset.snapshots
+        for i in range(idx, -1, -1):
+            if snaps[i].underlying is not None:
+                return snaps[i].underlying
+        raise OrderError("No underlying price in the data")
+
+    def _run_batch(self, tag: str) -> None:
+        batch = self.batches[tag]
+        snaps = self.dataset.snapshots
+        expiries = [date.fromisoformat(f["expiry"]) for f in batch["legs"] if f["expiry"]]
+        target = None
+        if expiries:
+            target = self.dataset.index_at_or_after(datetime.combine(max(expiries), CLOSE_TIME))
+        if target is None:
+            target = len(snaps) - 1
+        while self.index < target:
+            self.step(1)
+
+        spot = self._spot_at_or_before(target)
+        ts = self.snapshot.timestamp.isoformat(timespec="minutes")
+        book = self.books.get(tag)
+        if book is not None:
+            for key in list(book.positions):
+                expiry, strike, opt = key
+                qty = book.positions[key].qty
+                price = spot if opt == STOCK else intrinsic_value(opt, strike, spot)
+                realized = book.settle(key, price)
+                self.events.append({
+                    "timestamp": ts,
+                    "type": "settled_at_end",
+                    "batch": tag,
+                    "expiry": expiry.isoformat() if expiry else None,
+                    "strike": strike,
+                    "option_type": opt,
+                    "qty": qty,
+                    "settle_price": round(price, 4),
+                    "realized": round(realized, 2),
+                })
+        batch["closed"] = True
+        batch["result"] = self._book_row(tag)
 
     def _process_snapshot(self) -> None:
         snap = self.snapshot
-        p = self.portfolio
-        for key in list(p.positions):
+        for key in self._held_keys():
             if key[2] == STOCK:
                 if snap.underlying is not None:
                     self.marks[key] = snap.underlying
@@ -133,7 +319,7 @@ class Simulation:
                 self.marks[key] = quote.price
         # Settle options that have expired by the clock. Settlement uses the underlying
         # at the expiry close itself, not at whatever snapshot the clock jumped to.
-        for key in list(p.positions):
+        for key in self._held_keys():
             expiry, strike, opt = key
             if expiry is None or opt == STOCK:
                 continue
@@ -142,39 +328,76 @@ class Simulation:
                 continue
             idx = self.dataset.index_at_or_after(expiry_close)
             spot = self.dataset.snapshots[idx].underlying if idx is not None else None
-            if spot is not None:
-                settle = intrinsic_value(opt, strike, spot)
-                tag = self.strategy_of.get(key, "") or "(untagged)"
-                self.settled_by_tag[tag] += p.positions[key].qty * p.positions[key].multiplier * settle
-                realized = p.settle(key, settle)
-                self.marks.pop(key, None)
-                self.events.append({
-                    "timestamp": snap.timestamp.isoformat(timespec="minutes"),
-                    "type": "settled",
-                    "expiry": expiry.isoformat(),
-                    "strike": strike,
-                    "option_type": opt,
-                    "settle_price": round(settle, 4),
-                    "realized": round(realized, 2),
-                })
+            if spot is None:
+                continue
+            settle = intrinsic_value(opt, strike, spot)
+            qty = 0
+            realized = 0.0
+            for book in self.books.values():
+                if key in book.positions:
+                    qty += book.positions[key].qty
+                    realized += book.settle(key, settle)
+            self.marks.pop(key, None)
+            self.events.append({
+                "timestamp": snap.timestamp.isoformat(timespec="minutes"),
+                "type": "settled",
+                "expiry": expiry.isoformat(),
+                "strike": strike,
+                "option_type": opt,
+                "qty": qty,
+                "settle_price": round(settle, 4),
+                "realized": round(realized, 2),
+            })
         self.history.append({
             "timestamp": snap.timestamp.isoformat(timespec="minutes"),
             "equity": round(self.equity(), 2),
             "underlying": None if snap.underlying is None else round(snap.underlying, 4),
         })
 
-    def _all_marks(self) -> Dict[ContractKey, float]:
-        return {k: self.marks.get(k, p.avg_price) for k, p in self.portfolio.positions.items()}
-
-    def equity(self) -> float:
-        return self.portfolio.equity(self._all_marks())
-
     # ----- views -------------------------------------------------------
+
+    def _book_row(self, tag: str) -> dict:
+        book = self.books[tag]
+        mv = sum(self.marks.get(k, p.avg_price) * p.qty * p.multiplier
+                 for k, p in book.positions.items())
+        net = book.cash + mv  # books start at zero cash
+        return {
+            "strategy": tag,
+            "trades": sum(1 for f in self.fills if f["strategy"] == tag),
+            "trading_gains": round(net + book.fees, 2),
+            "commissions": round(book.fees, 2),
+            "net": round(net, 2),
+            "open_positions": len(book.positions),
+        }
+
+    def strategy_report(self) -> List[dict]:
+        """Per strategy tag: trading gains before commissions, commissions, and net P&L.
+
+        Net is the cash the tag has moved (trades, fees, settlements) plus the mark value
+        of what it still holds. The tag nets sum to the account's net P&L.
+        """
+        rows = [self._book_row(tag) for tag in self.books]
+        rows.sort(key=lambda r: r["net"], reverse=True)
+        return rows
 
     def status(self) -> dict:
         p = self.portfolio
-        marks = self._all_marks()
+        marks = self._marks_for(p)
         snaps = self.dataset.snapshots
+        positions = []
+        for tag, book in self.books.items():
+            for key, pos in book.positions.items():
+                mark = self.marks.get(key, pos.avg_price)
+                positions.append({
+                    "expiry": pos.expiry.isoformat() if pos.expiry else None,
+                    "strike": pos.strike,
+                    "option_type": pos.option_type,
+                    "qty": pos.qty,
+                    "avg_price": round(pos.avg_price, 4),
+                    "mark": round(mark, 4),
+                    "unrealized": round((mark - pos.avg_price) * pos.qty * pos.multiplier, 2),
+                    "strategy": tag,
+                })
         return {
             "label": self.dataset.label,
             "is_synthetic": self.dataset.is_synthetic,
@@ -194,51 +417,10 @@ class Simulation:
             "unrealized_pnl": round(p.unrealized_pnl(marks), 2),
             "net_pnl": round(p.equity(marks) - p.starting_cash, 2),
             "fees": round(p.fees, 2),
-            "positions": [
-                {
-                    "expiry": pos.expiry.isoformat() if pos.expiry else None,
-                    "strike": pos.strike,
-                    "option_type": pos.option_type,
-                    "qty": pos.qty,
-                    "avg_price": round(pos.avg_price, 4),
-                    "mark": round(marks[k], 4),
-                    "unrealized": round((marks[k] - pos.avg_price) * pos.qty * pos.multiplier, 2),
-                    "strategy": self.strategy_of.get(k, ""),
-                }
-                for k, pos in p.positions.items()
-            ],
+            "positions": positions,
             "strategies": self.strategy_report(),
+            "batches": list(self.batches.values()),
         }
-
-    def strategy_report(self) -> List[dict]:
-        """Net P&L grouped by the strategy tag on each trade.
-
-        A strategy's net is the cash it has moved (trades, fees, settlements)
-        plus the mark value of positions still open under its tag.
-        """
-        cash_by_tag: Dict[str, float] = defaultdict(float)
-        trades_by_tag: Dict[str, int] = defaultdict(int)
-        for f in self.fills:
-            tag = f["strategy"] or "(untagged)"
-            cash_by_tag[tag] += f["cash_flow"]
-            trades_by_tag[tag] += 1
-        marks = self._all_marks()
-        open_value: Dict[str, float] = defaultdict(float)
-        for k, pos in self.portfolio.positions.items():
-            tag = self.strategy_of.get(k, "") or "(untagged)"
-            open_value[tag] += marks[k] * pos.qty * pos.multiplier
-        tags = set(cash_by_tag) | set(open_value) | set(self.settled_by_tag)
-        report = [
-            {
-                "strategy": tag,
-                "trades": trades_by_tag.get(tag, 0),
-                "net": round(cash_by_tag.get(tag, 0.0) + open_value.get(tag, 0.0)
-                             + self.settled_by_tag.get(tag, 0.0), 2),
-            }
-            for tag in tags
-        ]
-        report.sort(key=lambda r: r["net"], reverse=True)
-        return report
 
     def chain(self, expiry: Optional[date] = None) -> dict:
         snap = self.snapshot
@@ -247,6 +429,7 @@ class Simulation:
         # Fall back to the nearest live expiry when the requested one has lapsed or is absent.
         if expiries and (expiry is None or expiry not in expiries):
             expiry = expiries[0]
+        held = self.portfolio.positions
         rows = []
         if expiry is not None:
             strikes = sorted({k[1] for k in snap.quotes if k[0] == expiry})
@@ -255,7 +438,7 @@ class Simulation:
                 for side, opt in (("call", CALL), ("put", PUT)):
                     q = snap.quotes.get((expiry, strike, opt))
                     key = (expiry, strike, opt)
-                    pos = self.portfolio.positions.get(key)
+                    pos = held.get(key)
                     row[side] = None if q is None else {
                         "bid": q.bid if q.bid is not None else q.price,
                         "ask": q.ask if q.ask is not None else q.price,
