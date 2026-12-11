@@ -47,48 +47,8 @@ function stat(label, value, cls) {
   ]);
 }
 
-function renderLive(rows) {
-  $("live").replaceChildren(
-    el("thead", {}, [el("tr", {}, ["Batch", "P&L", "Target at", "Stop at", "Hours to expiry", "Exit window (h)", "Hedged"].map((h, i) =>
-      el("th", { class: i === 0 ? "l" : "", text: h })))]),
-    el("tbody", {}, rows.length === 0
-      ? [el("tr", {}, [el("td", { class: "l muted", colspan: 7, text: "No managed positions open" })])]
-      : rows.map((r) => el("tr", {}, [
-          el("td", { class: "l", text: r.batch }),
-          el("td", { class: r.net >= 0 ? "pos" : "neg", text: signed(r.net) }),
-          el("td", { text: r.target_at == null ? "-" : money(r.target_at) }),
-          el("td", { text: r.stop_at == null ? "-" : money(r.stop_at) }),
-          el("td", { text: r.hours_to_expiry == null ? "-" : String(r.hours_to_expiry) }),
-          el("td", { text: String(r.exit_hours) }),
-          el("td", { text: r.hedged ? "yes" : "no" }),
-        ]))),
-  );
-}
-
-function renderDecisions(rows) {
-  $("decisions").replaceChildren(
-    el("thead", {}, [el("tr", {}, ["Time", "Batch", "Action", "Why"].map((h, i) =>
-      el("th", { class: i === 0 || i === 1 || i === 3 ? "l" : "", text: h })))]),
-    el("tbody", {}, rows.length === 0
-      ? [el("tr", {}, [el("td", { class: "l muted", colspan: 4, text: "No decisions yet. Step the clock to see them." })])]
-      : rows.slice().reverse().map((d) => el("tr", {}, [
-          el("td", { class: "l", text: d.timestamp.replace("T", " ") }),
-          el("td", { class: "l", text: d.batch }),
-          el("td", { text: d.action }),
-          el("td", { class: "l", text: d.reason }),
-        ]))),
-  );
-}
-
 function renderStatus(s) {
   status = s;
-  renderLive(s.live || []);
-  renderDecisions(s.decisions || []);
-  // Entry times must be on or after the clock and on an hourly snapshot in the data.
-  const at = $("strat-at");
-  at.min = s.timestamp.slice(0, 16);
-  at.max = s.end.slice(0, 16);
-  if (at.value && at.value < at.min) at.value = "";
 
   const banner = $("banner");
   if (s.is_synthetic) {
@@ -241,54 +201,6 @@ async function refresh(expiry) {
   syncInstrument();
 }
 
-let strategyList = [];
-
-async function loadStrategies() {
-  const r = await api("/api/strategies");
-  strategyList = r.strategies;
-  $("strat-pick").replaceChildren(...strategyList.map((s) => el("option", { value: s.name, text: s.label })));
-  renderLegs();
-}
-
-function renderLegs() {
-  const s = strategyList.find((x) => x.name === $("strat-pick").value);
-  $("strat-legs").replaceChildren(...(s ? s.legs : []).map((l) => el("li", { text: l })));
-}
-
-function rulesFromForm() {
-  const num = (id) => (($(id).value === "") ? null : parseFloat($(id).value));
-  return {
-    take_profit: num("r-tp"),
-    stop_loss: num("r-sl"),
-    exit_hours: num("r-exit") ?? 24,
-    breach_buffer: num("r-breach") ?? 5,
-    hedge: $("r-hedge").checked,
-  };
-}
-
-async function openStrategy(run) {
-  const body = {
-    name: $("strat-pick").value,
-    contracts: parseInt($("strat-qty").value, 10),
-    expiry: currentExpiry,
-    run,
-    at: $("strat-at").value || null,
-    rules: rulesFromForm(),
-  };
-  try {
-    const r = await api("/api/strategy", body);
-    const b = r.batch;
-    const res = b.result;
-    const text = res
-      ? `${b.batch} finished. Trading gains ${signed(res.trading_gains)}, commissions ${money(res.commissions)}, net ${signed(res.net)}.`
-      : `${b.batch} opened with ${b.legs.length} legs at ${px(b.atm)} ATM.`;
-    setMsg(text, "ok");
-    await refresh(currentExpiry);
-  } catch (e) {
-    setMsg(e.message, "err");
-  }
-}
-
 function syncInstrument() {
   const stock = $("instrument").value === "STOCK";
   $("expiry-label").hidden = stock;
@@ -300,9 +212,7 @@ async function step(body) {
   try {
     await api("/api/step", body);
     await refresh(currentExpiry);
-    // Show what the rules did on the hour the clock just reached.
-    const now = status.decisions.filter((d) => d.timestamp === status.timestamp);
-    setMsg(now.map((d) => `${d.action}: ${d.reason}`).join(" | "), now.length ? "ok" : "");
+    setMsg("", "");
   } catch (e) {
     setMsg(e.message, "err");
   }
@@ -360,9 +270,5 @@ $("reset").addEventListener("click", async () => {
 });
 $("expiry").addEventListener("change", (e) => refresh(e.target.value));
 $("instrument").addEventListener("change", syncInstrument);
-$("strat-pick").addEventListener("change", renderLegs);
-$("strat-open").addEventListener("click", () => openStrategy(false));
-$("strat-run").addEventListener("click", () => openStrategy(true));
 
 refresh(null).catch((e) => setMsg(e.message, "err"));
-loadStrategies().catch((e) => setMsg(e.message, "err"));
