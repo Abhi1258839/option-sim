@@ -62,19 +62,25 @@ reads the dataset and never changes it or the account.
   (percent of capital at risk, or fixed contracts), stop loss, take profit, trailing stop,
   time exit, commission per contract per leg, and slippage per share.
 - **Strategies.** Long call, long put, bull call debit spread, bear put debit spread,
-  iron condor. The main strike is entry price x (1 + offset / 100). Spreads add a leg one
-  width away. The iron condor sells at +offset and -offset and buys wings one width out.
-- **Pricing.** Each hour, every leg is priced with Black-Scholes at that hour's listed
-  implied vol (nearest listed strike, same expiry and type) and the dataset's rate and
-  dividend yield. Greeks are reported per position.
-- **Rules.** Checked every hour in this order: stop loss, take profit, trailing stop,
-  time exit. The first one hit closes the trade at that hour's price, minus slippage and
-  commission. If none hits, the trade settles at expiry at intrinsic value with no costs.
-  Stops, targets and the trail are percentages of the capital at risk (the worst expiry
-  loss after the entry cash flow).
+  iron condor. The main strike is entry price x (1 + offset / 100), snapped to the
+  nearest listed strike. Spreads add a leg about one width away. The iron condor sells at
+  +offset and -offset and buys wings one width out.
+- **Prices.** Every hour the trade reads each leg's price straight from the dataset. If
+  an hour has no price for a leg, the last one is reused and the hour is marked.
+- **Main trade rules.** Checked every hour in this order: stop loss, take profit,
+  trailing stop, time exit. The first one hit closes the main trade and its subtrades at
+  that hour's prices, minus slippage and commission. If none hits, everything settles at
+  expiry at intrinsic value with no costs.
+- **Subtrades.** A subtrade belongs to the main trade. When the loss reaches the subtrade
+  level and the price has moved against the trade, it buys a protective option (a put for
+  bullish trades, a call for bearish ones, the threatened side for an iron condor) at the
+  listed strike nearest the price. When the price recovers past the entry price, it sells
+  that option on its own. Up to the max subtrades, one open at a time.
+- **Levels.** Stop, target, trail and subtrade levels are percentages of the capital at
+  risk, which is the worst expiry loss after the entry cash flow.
 - **Results.** Summary, three charts (underlying, position premium, hourly net P&L), the
-  decision log, every hour's state with Greeks, and every fill. Next hour, Play and Jump to
-  exit step through the trade one hour at a time.
+  decision log with each Main and Sub row, the subtrades table, every hour's prices, and
+  every fill. Next hour, Play and Jump to exit step through the trade one hour at a time.
 
 ## How it works
 
@@ -139,7 +145,7 @@ optsim/
   server.py       FastAPI app: JSON API and static files
   static/         plain HTML, CSS and JavaScript UI
   strategies.py   multi-leg templates and the expiry payoff formula
-  backtest.py     single-trade backtest: Black-Scholes, Greeks, hourly risk rules
+  backtest.py     single-trade backtest: hourly rules and subtrades on the dataset's prices
 tests/            unittest suite (engine, strategies and FastAPI endpoints)
 ```
 

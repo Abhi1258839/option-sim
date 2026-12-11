@@ -66,6 +66,8 @@ class BacktestIn(BaseModel):
     take_profit_pct: Optional[float] = Field(100.0, ge=0, le=10_000)
     trailing_stop_pct: Optional[float] = Field(None, ge=0, le=10_000)
     time_exit_hours: Optional[float] = Field(None, ge=0, le=24 * 365)
+    hedge_loss_pct: Optional[float] = Field(None, ge=0, le=10_000)
+    max_subtrades: int = Field(3, ge=0, le=20)
     commission: float = Field(0.65, ge=0, le=100)
     slippage: float = Field(0.05, ge=0, le=100)
 
@@ -166,7 +168,8 @@ def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
             offset_pct=body.offset_pct, capital=body.capital, sizing_mode=body.sizing_mode,
             sizing_value=body.sizing_value, stop_loss_pct=body.stop_loss_pct,
             take_profit_pct=body.take_profit_pct, trailing_stop_pct=body.trailing_stop_pct,
-            time_exit_hours=body.time_exit_hours, commission=body.commission,
+            time_exit_hours=body.time_exit_hours, hedge_loss_pct=body.hedge_loss_pct,
+            max_subtrades=body.max_subtrades, commission=body.commission,
             slippage=body.slippage, width_pct=body.width_pct,
         )
         return run_trade(ds, cfg)

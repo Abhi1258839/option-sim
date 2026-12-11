@@ -33,6 +33,8 @@
         <label>Take profit (% of risk, blank = off) <input id="bt-target" type="number" step="5" min="0" value="100"></label>
         <label>Trailing stop (% of risk, blank = off) <input id="bt-trail" type="number" step="5" min="0"></label>
         <label>Time exit (hours before expiry, blank = off) <input id="bt-time" type="number" step="1" min="0"></label>
+        <label>Open a subtrade at loss of (% of risk, blank = off) <input id="bt-hedge" type="number" step="5" min="0" value="25"></label>
+        <label>Max subtrades <input id="bt-maxsubs" type="number" step="1" min="0" value="3"></label>
         <label>Commission per contract per leg <input id="bt-comm" type="number" step="0.05" min="0" value="0.65"></label>
         <label>Slippage per share <input id="bt-slip" type="number" step="0.01" min="0" value="0.05"></label>
       </div>
@@ -43,7 +45,7 @@
         <button id="bt-end" class="secondary">Jump to exit</button>
         <span id="bt-clock" class="muted"></span>
       </div>
-      <div class="hint">Strike = entry price x (1 + offset / 100). Every hour each leg is priced with Black-Scholes at that hour's listed implied vol, and the rules are checked in this order: stop loss, take profit, trailing stop, time exit. The first rule hit closes the trade at that hour's price. If none hits, it settles at expiry at intrinsic value. Stops and targets are percentages of the capital at risk.</div>
+      <div class="hint">Strike = entry price x (1 + offset / 100), snapped to the nearest listed strike. Every hour the trade reads that hour's option prices from the dataset. It first checks the main trade: stop loss, take profit, trailing stop, then time exit. The first one hit closes the main trade and its subtrades. Next it checks subtrades. When the loss reaches the subtrade level and the price has moved against the trade, it buys a protective option at the strike nearest the price. When the price recovers past the entry, it sells it. If nothing closes the trade, it settles at expiry at intrinsic value. Levels are percentages of the capital at risk.</div>
       <div id="bt-summary" class="stats"></div>
       <h3>Underlying price</h3>
       <svg id="bt-chart-price" viewBox="0 0 800 200" preserveAspectRatio="none"></svg>
@@ -53,6 +55,8 @@
       <svg id="bt-chart-pnl" viewBox="0 0 800 200" preserveAspectRatio="none"></svg>
       <h3>Decision log</h3>
       <div class="table-wrap"><table id="bt-log"></table></div>
+      <h3>Subtrades</h3>
+      <div class="table-wrap"><table id="bt-subs"></table></div>
       <h3>Hour by hour (latest first)</h3>
       <div class="table-wrap"><table id="bt-ticks"></table></div>
       <h3>Transactions</h3>

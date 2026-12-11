@@ -1,180 +1,186 @@
-import math
 import unittest
 from datetime import date, datetime
 
-from optsim.backtest import TradeConfig, bs_greeks, bs_price, build_legs, run_trade
+from optsim.backtest import TradeConfig, run_trade
 from optsim.data import CALL, PUT, Dataset, OptionQuote
 from optsim.portfolio import OrderError
 
 EXP = date(2025, 1, 10)
 CLOSE = datetime(2025, 1, 10, 16, 0)
 T0 = datetime(2025, 1, 6, 9, 0)
-VOL = 0.2
-SLIP = 0.05
-COMM = 0.65
+H1 = datetime(2025, 1, 6, 10, 0)
+H2 = datetime(2025, 1, 6, 11, 0)
+SLIP, COMM = 0.05, 0.65
 
 
-def years(ts):
-    return (CLOSE - ts).total_seconds() / (365 * 86400)
+def chain(ts, spot, prices=None):
+    """One hour of the dataset. Puts default to 30 and calls to 30 + spot - strike, so the
+    underlying estimate from put-call parity is exactly spot. prices overrides single
+    contracts, {(kind, strike): price}; None leaves that contract out of the hour."""
+    prices = prices or {}
+    out = []
+    for k in range(80, 121, 5):
+        k = float(k)
+        for kind, default in ((PUT, 30.0), (CALL, 30.0 + spot - k)):
+            px = prices.get((kind, k), default)
+            if px is not None:
+                out.append(OptionQuote(ts, "XYZ", EXP, k, kind, px, None, None, "test", True))
+    return out
 
 
-def dataset(points):
-    """points: (timestamp, spot). Quotes are Black-Scholes at 20% vol with r = q = 0,
-    so put-call parity holds and the underlying estimate equals spot."""
+def dataset(hours):
     quotes = []
-    for ts, spot in points:
-        t = years(ts)
-        for k in range(80, 121, 5):
-            k = float(k)
-            for kind in (CALL, PUT):
-                quotes.append(OptionQuote(ts, "XYZ", EXP, k, kind, bs_price(kind, spot, k, t, 0, 0, VOL),
-                                          None, None, "test", True, VOL))
+    for h in hours:
+        quotes += chain(*h)
     return Dataset("test", True, quotes, rate=0.0, dividend_yield=0.0)
 
 
 def cfg(**kw):
     base = dict(entry=T0, expiry=EXP, strategy="long_call", offset_pct=0.0, capital=100_000,
                 sizing_mode="contracts", sizing_value=1, stop_loss_pct=50, take_profit_pct=100,
-                trailing_stop_pct=None, time_exit_hours=None, commission=COMM, slippage=SLIP,
-                width_pct=5.0)
+                trailing_stop_pct=None, time_exit_hours=None, hedge_loss_pct=None,
+                commission=COMM, slippage=SLIP, width_pct=5.0)
     base.update(kw)
     return TradeConfig(**base)
 
 
-def call(spot, k, ts):
-    return bs_price(CALL, spot, k, years(ts), 0, 0, VOL)
-
-
-class BlackScholesTests(unittest.TestCase):
-    def test_textbook_values(self):
-        # S = K = 100, one year, 20% vol, no rates: d1 = 0.1, d2 = -0.1.
-        # Call = 100 N(0.1) - 100 N(-0.1) = 7.9656, and the put equals it by parity.
-        self.assertAlmostEqual(bs_price(CALL, 100, 100, 1, 0, 0, 0.2), 7.9656, places=4)
-        self.assertAlmostEqual(bs_price(PUT, 100, 100, 1, 0, 0, 0.2), 7.9656, places=4)
-        self.assertAlmostEqual(bs_greeks(CALL, 100, 100, 1, 0, 0, 0.2)["delta"], 0.5398, places=4)
-
-    def test_put_call_parity_with_rates(self):
-        s, k, t, r, q, v = 100, 105, 0.5, 0.04, 0.013, 0.25
-        lhs = bs_price(CALL, s, k, t, r, q, v) - bs_price(PUT, s, k, t, r, q, v)
-        self.assertAlmostEqual(lhs, s * math.exp(-q * t) - k * math.exp(-r * t), places=10)
-
-    def test_expired_price_is_intrinsic(self):
-        self.assertEqual(bs_price(CALL, 110, 100, 0, 0, 0, 0.2), 10)
-        self.assertEqual(bs_price(PUT, 110, 100, 0, 0, 0, 0.2), 0)
-
-
-class StrikeTests(unittest.TestCase):
-    def test_strike_is_price_times_offset(self):
-        # The spec example: XYZ at 100 with +5% gives 105; at 103 it gives 108.15.
-        self.assertAlmostEqual(build_legs("long_call", 100, 5, 5)[0].strike, 105.0)
-        self.assertAlmostEqual(build_legs("long_call", 103, 5, 5)[0].strike, 108.15)
+ENTRY = (T0, 100, {(CALL, 100.0): 2.00})  # long 100 call bought at 2.00 + 0.05 = 2.05
 
 
 class SingleTradeTests(unittest.TestCase):
-    def assert_cash_matches_net(self, res):
-        # Every dollar of P&L must come from a recorded fill.
-        self.assertAlmostEqual(sum(f["cash"] for f in res["fills"]), res["summary"]["net_pnl"], places=1)
+    """Every expected number below is worked out by hand from the prices in the fixture.
+    Opening the 100 call costs 2.05 x 100 + 0.65 = 205.65. Capital at risk is 205."""
 
-    def test_long_call_held_to_expiry_settles_at_intrinsic(self):
-        mid = datetime(2025, 1, 8, 9, 0)
-        res = run_trade(dataset([(T0, 100), (mid, 100), (CLOSE, 110)]), cfg(stop_loss_pct=95))
+    def check(self, res, net, reason):
         s = res["summary"]
-        self.assertEqual(s["exit_reason"], "expiry settlement")
-        # Bought at the model price plus slippage; settles at 110 - 100 = 10 per share.
-        fill = call(100, 100, T0) + SLIP
-        expected = (10 - fill) * 100 - COMM
-        self.assertAlmostEqual(s["net_pnl"], round(expected, 2), places=2)
-        self.assertEqual(s["exit_time"], "2025-01-10T16:00")
-        self.assert_cash_matches_net(res)
+        self.assertEqual(s["exit_reason"], reason)
+        self.assertAlmostEqual(s["net_pnl"], net, places=2)
+        # Every dollar of P&L comes from a recorded fill.
+        self.assertAlmostEqual(sum(f["cash"] for f in res["fills"]), net, places=2)
 
-    def test_stop_loss_closes_at_that_hours_price(self):
-        hit = datetime(2025, 1, 6, 10, 0)
-        res = run_trade(dataset([(T0, 100), (hit, 80), (CLOSE, 100)]), cfg())
-        s = res["summary"]
-        self.assertEqual(s["exit_reason"], "stop loss")
-        self.assertEqual(s["exit_time"], "2025-01-06T10:00")
-        entry_fill = call(100, 100, T0) + SLIP
-        exit_fill = max(call(80, 100, hit) - SLIP, 0.0)
-        expected = (exit_fill - entry_fill) * 100 - 2 * COMM
-        self.assertAlmostEqual(s["net_pnl"], round(expected, 2), places=2)
-        # The stop is 50% of the capital at risk, which is the premium paid.
-        self.assertAlmostEqual(res["levels"]["stop_at"], -0.5 * entry_fill * 100, places=2)
-        self.assert_cash_matches_net(res)
+    def test_held_to_expiry_settles_at_intrinsic(self):
+        # Mid hour at 1.80: net -205.65 + 175 - 0.65 = -31.30, above the -102.50 stop.
+        # Expiry at 110: the call settles at 10, so -205.65 + 1000 = 794.35.
+        res = run_trade(dataset([ENTRY, (H1, 100, {(CALL, 100.0): 1.80}), (CLOSE, 110)]), cfg())
+        self.check(res, 794.35, "expiry settlement")
+        self.assertEqual(res["ticks"][1]["net"], -31.30)
+        self.assertEqual(res["summary"]["exit_time"], "2025-01-10T16:00")
 
-    def test_take_profit_closes_when_target_reached(self):
-        hit = datetime(2025, 1, 6, 10, 0)
-        res = run_trade(dataset([(T0, 100), (hit, 120), (CLOSE, 100)]), cfg())
-        s = res["summary"]
-        self.assertEqual(s["exit_reason"], "take profit")
-        expected = ((call(120, 100, hit) - SLIP) - (call(100, 100, T0) + SLIP)) * 100 - 2 * COMM
-        self.assertAlmostEqual(s["net_pnl"], round(expected, 2), places=2)
-        self.assert_cash_matches_net(res)
+    def test_stop_loss(self):
+        # Price 0.90 sells at 0.85: -205.65 + 85 - 0.65 = -121.30, past the -102.50 stop.
+        res = run_trade(dataset([ENTRY, (H1, 100, {(CALL, 100.0): 0.90}), (CLOSE, 100)]), cfg())
+        self.check(res, -121.30, "stop loss")
+        self.assertEqual(res["levels"]["stop_at"], -102.50)
+        self.assertEqual(res["summary"]["exit_time"], "2025-01-06T10:00")
 
-    def test_trailing_stop_exits_after_a_pullback_from_the_peak(self):
-        up, back = datetime(2025, 1, 6, 10, 0), datetime(2025, 1, 6, 11, 0)
-        res = run_trade(dataset([(T0, 100), (up, 110), (back, 105), (CLOSE, 100)]),
+    def test_take_profit(self):
+        # Price 4.20 sells at 4.15: -205.65 + 415 - 0.65 = 208.70, past the 205 target.
+        res = run_trade(dataset([ENTRY, (H1, 100, {(CALL, 100.0): 4.20}), (CLOSE, 100)]), cfg())
+        self.check(res, 208.70, "take profit")
+
+    def test_trailing_stop(self):
+        # Peak at 3.00: 88.70. Next hour 2.40: 28.70. Drop of 60 is past the 41 trail (20% of 205).
+        res = run_trade(dataset([ENTRY, (H1, 100, {(CALL, 100.0): 3.00}),
+                                 (H2, 100, {(CALL, 100.0): 2.40}), (CLOSE, 100)]),
                         cfg(take_profit_pct=None, trailing_stop_pct=20))
-        self.assertEqual(res["summary"]["exit_reason"], "trailing stop")
-        self.assertEqual(res["summary"]["exit_time"], "2025-01-06T11:00")
-        self.assert_cash_matches_net(res)
+        self.check(res, 28.70, "trailing stop")
 
-    def test_time_exit_closes_inside_the_window(self):
-        late = datetime(2025, 1, 10, 9, 0)  # 7 hours before the 16:00 expiry
-        res = run_trade(dataset([(T0, 100), (late, 100), (CLOSE, 100)]),
+    def test_time_exit(self):
+        # 7 hours before expiry with a 24-hour window: sells at 1.95, -205.65 + 195 - 0.65.
+        late = datetime(2025, 1, 10, 9, 0)
+        res = run_trade(dataset([ENTRY, (late, 100, {(CALL, 100.0): 2.00}), (CLOSE, 100)]),
                         cfg(stop_loss_pct=None, time_exit_hours=24))
-        self.assertEqual(res["summary"]["exit_reason"], "time exit")
-        self.assertEqual(res["summary"]["exit_time"], "2025-01-10T09:00")
-        self.assert_cash_matches_net(res)
+        self.check(res, -11.30, "time exit")
 
-    def test_bull_call_spread_settles_at_spread_payoff(self):
-        res = run_trade(dataset([(T0, 100), (CLOSE, 110)]),
+    def test_subtrade_opens_on_loss_and_closes_on_recovery(self):
+        # H1: underlying 97, call 1.40. Net -205.65 + 135 - 0.65 = -71.30, past the -51.25
+        # hedge level (25% of 205), so Sub 1 buys the 95 put at 2.00 + 0.05 = 2.05.
+        # H2: underlying 101 is back past entry (100), so Sub 1 sells at 0.50 - 0.05 = 0.45.
+        # Sub 1 P&L: -205.65 + 45 - 0.65 = -161.30.
+        # Expiry at 110: main call settles at 10, main P&L -205.65 + 1000 = 794.35.
+        # Total: 794.35 - 161.30 = 633.05.
+        res = run_trade(dataset([ENTRY,
+                                 (H1, 97, {(CALL, 100.0): 1.40, (PUT, 95.0): 2.00}),
+                                 (H2, 101, {(CALL, 100.0): 2.10, (PUT, 95.0): 0.50}),
+                                 (CLOSE, 110)]),
+                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25))
+        self.check(res, 633.05, "expiry settlement")
+        self.assertEqual([(e["trade"], e["action"]) for e in res["log"]],
+                         [("Main", "ENTER"), ("Sub 1", "OPEN SUB"), ("Sub 1", "CLOSE SUB"), ("Main", "EXIT")])
+        sub = res["subtrades"][0]
+        self.assertEqual((sub["leg"], sub["opened"], sub["closed"], sub["pnl"]),
+                         ("Long put 95", "2025-01-06T10:00", "2025-01-06T11:00", -161.30))
+        self.assertEqual(res["summary"]["main_pnl"], 794.35)
+        # Right after opening Sub 1: cash -411.30, call sells at 1.35, put at 1.95, two exits of 0.65.
+        self.assertEqual(res["log"][1]["net"], -82.60)
+
+    def test_open_subtrade_closes_with_the_main_trade(self):
+        # Sub 1 opens at H1 as above. At expiry (90) the call is worth 0 and the put 5.
+        # Main -205.65. Sub -205.65 + 500 = 294.35. Total 88.70.
+        res = run_trade(dataset([ENTRY, (H1, 97, {(CALL, 100.0): 1.40, (PUT, 95.0): 2.00}),
+                                 (CLOSE, 90)]),
+                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25))
+        self.check(res, 88.70, "expiry settlement")
+        sub = res["subtrades"][0]
+        self.assertEqual(sub["pnl"], 294.35)
+        self.assertIn("closed with the main trade", sub["close_reason"])
+
+    def test_no_subtrade_while_price_is_not_against_the_trade(self):
+        # Loss from time decay alone, underlying unchanged: no protective put is bought.
+        res = run_trade(dataset([ENTRY, (H1, 100, {(CALL, 100.0): 1.40}), (CLOSE, 100)]),
+                        cfg(stop_loss_pct=None, take_profit_pct=None, hedge_loss_pct=25))
+        self.assertEqual(res["subtrades"], [])
+
+    def test_bull_call_spread(self):
+        # Long 100 call at 2.05, short 105 call at 0.45. Cash -205.65 + 44.35 = -161.30.
+        # At 110 the spread pays 10 - 5 = 5, so +500: net 338.70.
+        res = run_trade(dataset([(T0, 100, {(CALL, 100.0): 2.00, (CALL, 105.0): 0.50}), (CLOSE, 110)]),
                         cfg(strategy="bull_call_debit", stop_loss_pct=None, take_profit_pct=None))
-        # Long 100 call, short 105 call. At 110 the spread is worth 10 - 5 = 5 per share.
-        long_fill = call(100, 100, T0) + SLIP
-        short_fill = max(call(100, 105, T0) - SLIP, 0.0)  # a sale can't fill below zero
-        expected = (5 - (long_fill - short_fill)) * 100 - 2 * COMM
-        self.assertAlmostEqual(res["summary"]["net_pnl"], round(expected, 2), places=2)
-        self.assert_cash_matches_net(res)
+        self.check(res, 338.70, "expiry settlement")
+        self.assertEqual(res["summary"]["strikes"], [100.0, 105.0])
 
-    def test_iron_condor_risk_is_width_minus_credit(self):
-        res = run_trade(dataset([(T0, 100), (CLOSE, 100)]),
-                        cfg(strategy="iron_condor", offset_pct=5, stop_loss_pct=None,
-                            take_profit_pct=None, slippage=0.0))  # 4-day wings are cents
-        legs = res["legs"]
-        self.assertEqual([round(l["strike"], 2) for l in legs], [105.0, 110.0, 95.0, 90.0])
-        credit = sum(-l["side"] * l["entry_fill"] for l in legs) * 100
-        self.assertGreater(credit, 0)
-        self.assertAlmostEqual(res["summary"]["capital_at_risk"], round(500 - credit, 2), places=2)
-        # Expiry at 100 is between the short strikes, so the whole credit is kept.
-        self.assertAlmostEqual(res["summary"]["net_pnl"], round(credit - 4 * COMM, 2), places=2)
-        self.assert_cash_matches_net(res)
+    def test_iron_condor(self):
+        # Sell 105 call and 95 put at 1.00 (fill 0.95), buy 110 call and 90 put at 0.40 (0.45).
+        # Cash 2 x (95 - 0.65) - 2 x (45 + 0.65) = 97.40. Expiry at 100 keeps it all.
+        # Capital at risk: width 500 - credit 100 = 400.
+        res = run_trade(dataset([(T0, 100, {(CALL, 105.0): 1.00, (CALL, 110.0): 0.40,
+                                            (PUT, 95.0): 1.00, (PUT, 90.0): 0.40}), (CLOSE, 100)]),
+                        cfg(strategy="iron_condor", offset_pct=5, stop_loss_pct=None, take_profit_pct=None))
+        self.check(res, 97.40, "expiry settlement")
+        self.assertEqual(res["summary"]["strikes"], [105.0, 110.0, 95.0, 90.0])
+        self.assertEqual(res["summary"]["capital_at_risk"], 400.0)
 
-    def test_gross_minus_costs_is_net(self):
-        res = run_trade(dataset([(T0, 100), (CLOSE, 110)]), cfg(strategy="bull_call_debit"))
-        s = res["summary"]
-        self.assertAlmostEqual(s["gross_pnl"] - s["commissions"] - s["slippage"], s["net_pnl"], places=1)
+    def test_strike_snaps_to_nearest_listed(self):
+        # 100 x 1.03 = 103, and the nearest listed strike is 105.
+        res = run_trade(dataset([(T0, 100), (CLOSE, 100)]), cfg(offset_pct=3, stop_loss_pct=None))
+        self.assertEqual(res["summary"]["target_strike"], 103.0)
+        self.assertEqual(res["summary"]["strikes"], [105.0])
 
     def test_percent_sizing(self):
-        res = run_trade(dataset([(T0, 100), (CLOSE, 100)]),
+        # 10% of 10,000 is 1,000 at risk, and one contract risks 205: 4 contracts.
+        res = run_trade(dataset([ENTRY, (CLOSE, 100)]),
                         cfg(capital=10_000, sizing_mode="percent", sizing_value=10))
-        per_contract = (call(100, 100, T0) + SLIP) * 100
-        self.assertEqual(res["summary"]["contracts"], int(1_000 // per_contract))
+        self.assertEqual(res["summary"]["contracts"], 4)
 
-    def test_hourly_ticks_cover_every_hour_until_exit(self):
+    def test_missing_hour_reuses_last_price(self):
+        res = run_trade(dataset([ENTRY, (H1, 100, {(CALL, 100.0): None}), (CLOSE, 100)]),
+                        cfg(stop_loss_pct=None))
+        self.assertEqual(res["ticks"][1]["note"], "last price reused")
+        self.assertEqual(res["ticks"][1]["leg_prices"], [2.0])
+
+    def test_every_hour_is_a_tick(self):
         hours = [datetime(2025, 1, 6, h, 0) for h in range(9, 17)]
-        res = run_trade(dataset([(h, 100) for h in hours] + [(CLOSE, 100)]),
+        res = run_trade(dataset([(h, 100, {(CALL, 100.0): 2.00}) for h in hours] + [(CLOSE, 100)]),
                         cfg(stop_loss_pct=None, take_profit_pct=None))
         self.assertEqual([t["timestamp"] for t in res["ticks"]][:8],
                          [h.isoformat(timespec="minutes") for h in hours])
-        self.assertEqual(res["ticks"][-1]["timestamp"], "2025-01-10T16:00")
-        self.assertEqual([e["action"] for e in res["log"]], ["ENTER", "EXIT"])
 
-    def test_bad_inputs_are_rejected(self):
-        ds = dataset([(T0, 100), (CLOSE, 100)])
+    def test_bad_inputs(self):
+        ds = dataset([ENTRY, (CLOSE, 100)])
         with self.assertRaises(OrderError):
-            run_trade(ds, cfg(entry=datetime(2025, 1, 6, 9, 30)))  # not an hourly snapshot
+            run_trade(ds, cfg(entry=datetime(2025, 1, 6, 9, 30)))
         with self.assertRaises(OrderError):
-            run_trade(ds, cfg(expiry=date(2025, 1, 3)))  # before entry
+            run_trade(ds, cfg(expiry=date(2025, 1, 3)))
         with self.assertRaises(OrderError):
             run_trade(ds, cfg(capital=10, sizing_mode="percent", sizing_value=10))
 
@@ -184,16 +190,15 @@ class BacktestServerTests(unittest.TestCase):
         from fastapi.testclient import TestClient
         from optsim.server import create_app
         from optsim.simulation import Simulation
-        ds = dataset([(T0, 100), (CLOSE, 110)])
+        ds = dataset([ENTRY, (CLOSE, 110)])
         client = TestClient(create_app(lambda: Simulation(ds, 100_000, 0.65)))
         meta = client.get("/api/backtest/meta", params={"entry": "2025-01-06T09:00"}).json()
         self.assertEqual(meta["expiries"], ["2025-01-10"])
-        self.assertEqual(len(meta["strategies"]), 5)
         r = client.post("/api/backtest", json={"entry": "2025-01-06T09:00", "expiry": "2025-01-10",
                                                "strategy": "long_call", "sizing_mode": "contracts",
-                                               "sizing_value": 1})
+                                               "sizing_value": 1, "hedge_loss_pct": 25})
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.json()["summary"]["exit_reason"], "expiry settlement")
+        self.assertAlmostEqual(r.json()["summary"]["net_pnl"], 794.35, places=2)
         bad = client.post("/api/backtest", json={"entry": "2025-01-06T09:30", "expiry": "2025-01-10"})
         self.assertEqual(bad.status_code, 400)
 

@@ -73,10 +73,11 @@ function btRender() {
   const cards = [
     stat("Strategy", `${bt.label} x ${s.contracts}`),
     stat("Entry", `${s.entry_time.replace("T", " ")} at ${px(s.entry_underlying)}`),
-    stat("Strikes", s.strikes.map((k) => k.toFixed(2)).join(" / ")),
+    stat("Strikes", `${s.strikes.join(" / ")} (target ${px(s.target_strike)})`),
     stat("Entry premium / share", px(s.entry_premium)),
     stat("Capital at risk", money(s.capital_at_risk)),
     stat("Stop / target", `${bt.levels.stop_at == null ? "off" : money(bt.levels.stop_at)} / ${bt.levels.target_at == null ? "off" : money(bt.levels.target_at)}`),
+    stat("Subtrade at", bt.levels.hedge_at == null ? "off" : money(bt.levels.hedge_at)),
     stat("Underlying now", px(now.underlying)),
     stat(done ? "Final net P&L" : "Net P&L now", signed(now.net), now.net >= 0 ? "pos" : "neg"),
   ];
@@ -86,6 +87,8 @@ function btRender() {
       stat("Return on risk", `${s.return_on_risk_pct.toFixed(2)}%`),
       stat("Return on capital", `${s.return_on_capital_pct.toFixed(2)}%`),
       stat("Gross / costs", `${signed(s.gross_pnl)} / ${money(s.commissions + s.slippage)}`),
+      stat("Main trade P&L", signed(s.main_pnl), s.main_pnl >= 0 ? "pos" : "neg"),
+      stat("Subtrades", String(s.subtrades)),
     );
   }
   $("bt-summary").replaceChildren(...cards);
@@ -97,9 +100,10 @@ function btRender() {
   drawSeries("bt-chart-pnl", ticks.map((t) => t.net), total, markers, true);
 
   const upTo = (row) => row.timestamp <= now.timestamp;
-  btTable("bt-log", ["Time", "Action", "Why", "Underlying", "Premium", "Net P&L"],
+  btTable("bt-log", ["Time", "Trade", "Action", "Why", "Underlying", "Premium", "Net P&L"],
     bt.log.filter(upTo).map((d) => el("tr", {}, [
       el("td", { class: "l", text: d.timestamp.replace("T", " ") }),
+      el("td", { text: d.trade === "Main" ? "Main" : `  └ ${d.trade}` }),
       el("td", { text: d.action }),
       el("td", { class: "l", text: d.reason }),
       el("td", { text: px(d.underlying) }),
@@ -107,27 +111,40 @@ function btRender() {
       el("td", { class: d.net >= 0 ? "pos" : "neg", text: signed(d.net) }),
     ])), "No actions yet");
 
-  btTable("bt-ticks", ["Time", "Underlying", "Premium", "Net P&L", "Hours left", "Delta", "Gamma", "Theta/day", "Vega"],
+  btTable("bt-ticks", ["Time", "Underlying", "Leg prices (data)", "Premium", "Net P&L", "Hours left", "Note"],
     ticks.slice(-48).reverse().map((t) => el("tr", {}, [
       el("td", { class: "l", text: t.timestamp.replace("T", " ") }),
       el("td", { text: px(t.underlying) }),
+      el("td", { text: t.leg_prices.map(px).join(" / ") }),
       el("td", { text: px(t.premium) }),
       el("td", { class: t.net >= 0 ? "pos" : "neg", text: signed(t.net) }),
       el("td", { text: String(t.hours_to_expiry) }),
-      el("td", { text: t.greeks.delta.toFixed(2) }),
-      el("td", { text: t.greeks.gamma.toFixed(3) }),
-      el("td", { text: t.greeks.theta.toFixed(2) }),
-      el("td", { text: t.greeks.vega.toFixed(2) }),
+      el("td", { text: t.note || "" }),
     ])), "Run a trade to see it hour by hour");
 
-  btTable("bt-fills", ["Time", "Action", "Leg", "Side", "Qty", "Model price", "Fill", "Commission", "Slippage", "Cash"],
+  btTable("bt-subs", ["Subtrade", "Leg", "Opened", "Fill", "Closed", "Why closed", "P&L"],
+    bt.subtrades.filter((r) => r.opened <= now.timestamp).map((r) => {
+      const closed = r.closed && r.closed <= now.timestamp;
+      return el("tr", {}, [
+        el("td", { class: "l", text: r.trade }),
+        el("td", { text: r.leg }),
+        el("td", { text: r.opened.replace("T", " ") }),
+        el("td", { text: px(r.fill) }),
+        el("td", { text: closed ? r.closed.replace("T", " ") : "open" }),
+        el("td", { text: closed ? r.close_reason : "" }),
+        el("td", { class: closed && r.pnl >= 0 ? "pos" : closed ? "neg" : "", text: closed ? signed(r.pnl) : "" }),
+      ]);
+    }), "No subtrades yet");
+
+  btTable("bt-fills", ["Time", "Trade", "Action", "Leg", "Side", "Qty", "Data price", "Fill", "Commission", "Slippage", "Cash"],
     bt.fills.filter(upTo).map((f) => el("tr", {}, [
       el("td", { class: "l", text: f.timestamp.replace("T", " ") }),
+      el("td", { text: f.trade }),
       el("td", { text: f.action }),
       el("td", { text: f.leg }),
       el("td", { text: f.side }),
       el("td", { text: String(f.qty) }),
-      el("td", { text: f.model_price.toFixed(4) }),
+      el("td", { text: f.data_price.toFixed(4) }),
       el("td", { text: f.price.toFixed(4) }),
       el("td", { text: money(f.commission) }),
       el("td", { text: money(f.slippage) }),
@@ -180,6 +197,8 @@ async function btRun() {
     take_profit_pct: btNum("bt-target"),
     trailing_stop_pct: btNum("bt-trail"),
     time_exit_hours: btNum("bt-time"),
+    hedge_loss_pct: btNum("bt-hedge"),
+    max_subtrades: btNum("bt-maxsubs") ?? 3,
     commission: btNum("bt-comm") ?? 0,
     slippage: btNum("bt-slip") ?? 0,
   };
