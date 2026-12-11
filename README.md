@@ -65,8 +65,13 @@ reads the dataset and never changes it or the account.
   iron condor. The main strike is entry price x (1 + offset / 100), snapped to the
   nearest listed strike. Spreads add a leg about one width away. The iron condor sells at
   +offset and -offset and buys wings one width out.
-- **Prices.** Every hour the trade reads each leg's price straight from the dataset. If
-  an hour has no price for a leg, the last one is reused and the hour is marked.
+- **Prices.** Every hour the trade reads each leg's price straight from the dataset.
+  The dataset lists only each day's +7, +30 and +60-day expiries, so a held contract has
+  data prices on just one or two days. On other hours its price is filled with the formula
+  the dataset was built from (Black-Scholes with the dataset's rate and dividend yield) at
+  that hour's listed implied vol for the same type, nearest expiry and nearest strike.
+  Every hour and every fill is marked "data" or "filled". If no vol is listed either, the
+  last price is reused and marked.
 - **Main trade rules.** Checked every hour in this order: stop loss, take profit,
   trailing stop, time exit. The first one hit closes the main trade and its subtrades at
   that hour's prices, minus slippage and commission. If none hits, everything settles at

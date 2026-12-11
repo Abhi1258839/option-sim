@@ -1,7 +1,11 @@
 """Single-trade options backtest on the existing hourly dataset.
 
 Every hour from entry to expiry it reads the dataset's own option prices and the
-underlying price at that hour, then decides: close the whole trade (stop loss, take
+underlying price at that hour. The dataset lists each expiry on only one or two days, so
+on an hour where a held contract is not listed, its price is filled with the formula the
+dataset itself was built from (Black-Scholes with the dataset's rate and dividend yield)
+at that hour's listed implied vol for the same strike and the nearest listed expiry. Each
+hour is marked data or filled. Then it then decides: close the whole trade (stop loss, take
 profit, trailing stop, time exit), close a subtrade, open a subtrade, or hold. A subtrade
 is a protective option that belongs to the main trade. It opens when the loss reaches the
 hedge level and closes on its own when the price recovers past the entry price. Nothing is modeled and nothing looks
@@ -10,11 +14,12 @@ ahead. If no rule closes the trade, it settles at expiry at intrinsic value.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import List, Optional
 
-from .data import CALL, CLOSE_TIME, PUT, Dataset
+from .data import CALL, CLOSE_TIME, PUT, SECONDS_PER_YEAR, Dataset
 from .portfolio import OrderError
 
 MULTIPLIER = 100
@@ -30,6 +35,34 @@ STRATEGIES = {
 
 def intrinsic(kind: str, spot: float, strike: float) -> float:
     return max(spot - strike, 0.0) if kind == CALL else max(strike - spot, 0.0)
+
+
+def _cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def formula_price(kind: str, s: float, k: float, t: float, r: float, q: float, sigma: float) -> float:
+    """The dataset's own pricing formula (Black-Scholes), used only to fill unlisted hours."""
+    if t <= 0 or sigma <= 0:
+        return intrinsic(kind, s, k)
+    sq = sigma * math.sqrt(t)
+    d1 = (math.log(s / k) + (r - q + 0.5 * sigma * sigma) * t) / sq
+    d2 = d1 - sq
+    if kind == CALL:
+        return s * math.exp(-q * t) * _cdf(d1) - k * math.exp(-r * t) * _cdf(d2)
+    return k * math.exp(-r * t) * _cdf(-d2) - s * math.exp(-q * t) * _cdf(-d1)
+
+
+def _fill_vol(snap, expiry: date, kind: str, strike: float) -> Optional[float]:
+    """That hour's listed implied vol: same type, nearest expiry, then nearest strike."""
+    best, best_d = None, None
+    for (e, k, o), quote in snap.quotes.items():
+        if o != kind or quote.iv is None:
+            continue
+        d = (abs((e - expiry).days), abs(k - strike))
+        if best_d is None or d < best_d:
+            best, best_d = quote.iv, d
+    return best
 
 
 @dataclass(frozen=True)
@@ -153,12 +186,22 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
     slip, comm = cfg.slippage, cfg.commission
 
     legs = build_legs(cfg.strategy, entry_snap, cfg.expiry, s0, cfg.offset_pct, cfg.width_pct)
-    last_price = {}  # leg key -> last price read from the data
+    last_price = {}  # leg key -> last price used
+    source = {}  # leg key -> "data", "filled" or "last" for the hour just read
 
     def read(snap, leg: Leg) -> Optional[float]:
         q = snap.quotes.get((cfg.expiry, leg.strike, leg.kind))
         if q is not None:
-            last_price[leg.key] = q.price
+            last_price[leg.key], source[leg.key] = q.price, "data"
+            return q.price
+        vol = _fill_vol(snap, cfg.expiry, leg.kind, leg.strike)
+        if vol is not None and snap.underlying is not None:
+            t = max((close - snap.timestamp).total_seconds() / SECONDS_PER_YEAR, 0.0)
+            p = formula_price(leg.kind, snap.underlying, leg.strike, t,
+                              dataset.rate, dataset.dividend_yield, vol)
+            last_price[leg.key], source[leg.key] = p, "filled"
+            return p
+        source[leg.key] = "last"
         return last_price.get(leg.key)
 
     def buy_fill(snap, leg, price):  # what an opening trade pays or receives per share
@@ -182,8 +225,8 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
         fills.append({"timestamp": _iso(snap.timestamp), "trade": leg.trade, "action": action,
                       "leg": leg.label,
                       "side": "BUY" if leg.side > 0 else "SELL", "qty": qty,
-                      "data_price": round(price, 4), "price": round(fill, 4),
-                      "commission": round(comm * qty, 2),
+                      "data_price": round(price, 4), "source": source.get(leg.key, "data"),
+                      "price": round(fill, 4), "commission": round(comm * qty, 2),
                       "slippage": round(abs(fill - price) * MULTIPLIER * qty, 2),
                       "cash": round(-leg.side * fill * MULTIPLIER * qty - comm * qty, 2)})
 
@@ -248,7 +291,7 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
 
     prices, premium, net = state(entry_snap)
     peak = net
-    record(entry_snap, s0, prices, premium, net, peak)
+    record(entry_snap, s0, prices, premium, net, peak, "data")
     add_log(entry_snap, s0, "ENTER", f"Opened {qty} x {STRATEGIES[cfg.strategy]}: "
             + ", ".join(l.label for l in legs) + " at the data's prices", premium, net)
 
@@ -267,7 +310,7 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
                 fills.append({"timestamp": _iso(snap.timestamp), "trade": leg.trade,
                               "action": "settle", "leg": leg.label,
                               "side": "SELL" if leg.side > 0 else "BUY", "qty": qty,
-                              "data_price": round(v, 4), "price": round(v, 4), "commission": 0.0,
+                              "data_price": round(v, 4), "source": "intrinsic", "price": round(v, 4), "commission": 0.0,
                               "slippage": 0.0, "cash": round(leg.side * v * MULTIPLIER * qty, 2)})
             net = cash()
             premium = sum(l.side * v for l, v in zip(legs, values))
@@ -280,8 +323,9 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
 
         prices, premium, net = state(snap)
         peak = max(peak, net)
-        stale = any(snap.quotes.get((cfg.expiry, l.strike, l.kind)) is None for l in legs)
-        record(snap, spot, prices, premium, net, peak, "last price reused" if stale else "")
+        kinds = {source.get(l.key) for l in legs}
+        note = "last price reused" if "last" in kinds else "filled" if "filled" in kinds else "data"
+        record(snap, spot, prices, premium, net, peak, note)
         last = (snap, spot)
         hours = (close - snap.timestamp).total_seconds() / 3600
         reason = None
@@ -300,7 +344,7 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
                 x = exit_fill(leg, p)
                 fills.append({"timestamp": _iso(snap.timestamp), "trade": leg.trade, "action": "close", "leg": leg.label,
                               "side": "SELL" if leg.side > 0 else "BUY", "qty": qty,
-                              "data_price": round(p, 4), "price": round(x, 4),
+                              "data_price": round(p, 4), "source": source.get(leg.key), "price": round(x, 4),
                               "commission": round(comm * qty, 2),
                               "slippage": round(abs(x - p) * MULTIPLIER * qty, 2),
                               "cash": round(leg.side * x * MULTIPLIER * qty - comm * qty, 2)})
@@ -316,7 +360,7 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
             x = exit_fill(leg, p)
             fills.append({"timestamp": _iso(snap.timestamp), "trade": leg.trade, "action": "close",
                           "leg": leg.label, "side": "SELL", "qty": qty,
-                          "data_price": round(p, 4), "price": round(x, 4),
+                          "data_price": round(p, 4), "source": source.get(leg.key), "price": round(x, 4),
                           "commission": round(comm * qty, 2),
                           "slippage": round(abs(x - p) * MULTIPLIER * qty, 2),
                           "cash": round(x * MULTIPLIER * qty - comm * qty, 2)})
@@ -358,7 +402,7 @@ def run_trade(dataset: Dataset, cfg: TradeConfig) -> dict:
             x = exit_fill(leg, p)
             fills.append({"timestamp": _iso(snap.timestamp), "trade": leg.trade, "action": "close", "leg": leg.label,
                           "side": "SELL" if leg.side > 0 else "BUY", "qty": qty,
-                          "data_price": round(p, 4), "price": round(x, 4),
+                          "data_price": round(p, 4), "source": source.get(leg.key), "price": round(x, 4),
                           "commission": round(comm * qty, 2),
                           "slippage": round(abs(x - p) * MULTIPLIER * qty, 2),
                           "cash": round(leg.side * x * MULTIPLIER * qty - comm * qty, 2)})
@@ -431,7 +475,8 @@ def _hedge_leg(strategy, snap, expiry, spot, s0, legs, n) -> Optional[Leg]:
         kind = PUT if spot < s0 else CALL if spot > s0 else None
     if kind is None:
         return None
-    strikes = _strikes(snap, expiry, kind)
+    # The held expiry is often not listed this hour; then use the hour's listed strike grid.
+    strikes = _strikes(snap, expiry, kind) or sorted({k for (_, k, o) in snap.quotes if o == kind})
     held = {(l.kind, l.strike) for l in legs}
     free = [k for k in strikes if (kind, k) not in held]
     if not free:

@@ -111,7 +111,7 @@ function btRender() {
       el("td", { class: d.net >= 0 ? "pos" : "neg", text: signed(d.net) }),
     ])), "No actions yet");
 
-  btTable("bt-ticks", ["Time", "Underlying", "Leg prices (data)", "Premium", "Net P&L", "Hours left", "Note"],
+  btTable("bt-ticks", ["Time", "Underlying", "Leg prices", "Premium", "Net P&L", "Hours left", "Price source"],
     ticks.slice(-48).reverse().map((t) => el("tr", {}, [
       el("td", { class: "l", text: t.timestamp.replace("T", " ") }),
       el("td", { text: px(t.underlying) }),
@@ -136,7 +136,7 @@ function btRender() {
       ]);
     }), "No subtrades yet");
 
-  btTable("bt-fills", ["Time", "Trade", "Action", "Leg", "Side", "Qty", "Data price", "Fill", "Commission", "Slippage", "Cash"],
+  btTable("bt-fills", ["Time", "Trade", "Action", "Leg", "Side", "Qty", "Price", "Source", "Fill", "Commission", "Slippage", "Cash"],
     bt.fills.filter(upTo).map((f) => el("tr", {}, [
       el("td", { class: "l", text: f.timestamp.replace("T", " ") }),
       el("td", { text: f.trade }),
@@ -145,6 +145,7 @@ function btRender() {
       el("td", { text: f.side }),
       el("td", { text: String(f.qty) }),
       el("td", { text: f.data_price.toFixed(4) }),
+      el("td", { text: f.source || "" }),
       el("td", { text: f.price.toFixed(4) }),
       el("td", { text: money(f.commission) }),
       el("td", { text: money(f.slippage) }),

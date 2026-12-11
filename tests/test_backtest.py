@@ -1,7 +1,7 @@
 import unittest
 from datetime import date, datetime
 
-from optsim.backtest import TradeConfig, run_trade
+from optsim.backtest import TradeConfig, formula_price, run_trade
 from optsim.data import CALL, PUT, Dataset, OptionQuote
 from optsim.portfolio import OrderError
 
@@ -13,7 +13,7 @@ H2 = datetime(2025, 1, 6, 11, 0)
 SLIP, COMM = 0.05, 0.65
 
 
-def chain(ts, spot, prices=None):
+def chain(ts, spot, prices=None, expiry=EXP, iv=None):
     """One hour of the dataset. Puts default to 30 and calls to 30 + spot - strike, so the
     underlying estimate from put-call parity is exactly spot. prices overrides single
     contracts, {(kind, strike): price}; None leaves that contract out of the hour."""
@@ -24,7 +24,7 @@ def chain(ts, spot, prices=None):
         for kind, default in ((PUT, 30.0), (CALL, 30.0 + spot - k)):
             px = prices.get((kind, k), default)
             if px is not None:
-                out.append(OptionQuote(ts, "XYZ", EXP, k, kind, px, None, None, "test", True))
+                out.append(OptionQuote(ts, "XYZ", expiry, k, kind, px, None, None, "test", True, iv))
     return out
 
 
@@ -167,6 +167,27 @@ class SingleTradeTests(unittest.TestCase):
                         cfg(stop_loss_pct=None))
         self.assertEqual(res["ticks"][1]["note"], "last price reused")
         self.assertEqual(res["ticks"][1]["leg_prices"], [2.0])
+
+    def test_unlisted_hour_is_filled_with_the_datasets_formula(self):
+        # At H1 the held 2025-01-10 expiry is not in the data, but 2025-01-17 is, at 20% vol.
+        # The 100 call is priced with the dataset's formula (r = q = 0 in this fixture)
+        # for the time left to 2025-01-10 16:00, and the hour is marked filled.
+        later = date(2025, 1, 17)
+        quotes = chain(T0, 100, {(CALL, 100.0): 2.00}) + chain(H1, 100, expiry=later, iv=0.2) \
+            + chain(CLOSE, 100)
+        res = run_trade(Dataset("test", True, quotes, rate=0.0, dividend_yield=0.0),
+                        cfg(stop_loss_pct=None, take_profit_pct=None))
+        t = (CLOSE - H1).total_seconds() / (365 * 86400)
+        p = formula_price(CALL, 100, 100, t, 0, 0, 0.2)
+        tick = res["ticks"][1]
+        self.assertEqual(tick["note"], "filled")
+        self.assertAlmostEqual(tick["leg_prices"][0], round(p, 4), places=4)
+        self.assertAlmostEqual(tick["net"], round(-205.65 + (p - 0.05) * 100 - 0.65, 2), places=2)
+
+    def test_formula_matches_textbook(self):
+        # S = K = 100, one year, 20% vol, no rates: 7.9656 for both call and put.
+        self.assertAlmostEqual(formula_price(CALL, 100, 100, 1, 0, 0, 0.2), 7.9656, places=4)
+        self.assertAlmostEqual(formula_price(PUT, 100, 100, 1, 0, 0, 0.2), 7.9656, places=4)
 
     def test_every_hour_is_a_tick(self):
         hours = [datetime(2025, 1, 6, h, 0) for h in range(9, 17)]
