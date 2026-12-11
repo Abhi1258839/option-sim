@@ -164,6 +164,30 @@ class StrategyEngineTests(unittest.TestCase):
         self.assertEqual(sim.fills, [])
         self.assertEqual(sim.batches, {})
 
+    def test_entry_time_moves_clock_and_opens_there(self):
+        # Opening at 09:00 on Jan 10 with spot 104: ATM is 105 (nearest listed strike).
+        # Puts at 30 and calls at 130 - K. Short 100 put +30, long 95 put -30,
+        # short 110 call +24, long 115 call -19: +5 a share. Expiry at 108 leaves
+        # every leg out of the money, so the gross is +500 and the net 497.40.
+        sim = Simulation(dataset(), starting_cash=100_000, commission=0.65)
+        batch = sim.open_strategy("iron_condor", 1, run=True, at="2025-01-10T09:00")
+        self.assertEqual(batch["opened"], "2025-01-10T09:00")
+        self.assertEqual(batch["atm"], 105.0)
+        self.assertAlmostEqual(batch["result"]["trading_gains"], 500.0, places=2)
+        self.assertAlmostEqual(batch["result"]["net"], 497.40, places=2)
+
+    def test_entry_time_must_be_forward_and_in_the_data(self):
+        sim = Simulation(dataset(), starting_cash=100_000, commission=0)
+        sim.step(2)  # clock at Jan 6 10:00
+        with self.assertRaises(OrderError):
+            sim.open_strategy("long_call", 1, at="2025-01-06T09:00")
+        with self.assertRaises(OrderError):
+            sim.open_strategy("long_call", 1, at="2025-01-06T12:30")
+        with self.assertRaises(OrderError):
+            sim.open_strategy("long_call", 1, at="not a time")
+        self.assertEqual(sim.index, 2)  # a rejected open leaves the clock where it was
+        self.assertEqual(sim.books, {})
+
     def test_unknown_strategy_rejected(self):
         sim = Simulation(dataset(), starting_cash=100_000, commission=0)
         with self.assertRaises(OrderError):

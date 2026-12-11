@@ -38,6 +38,7 @@ class StrategyIn(BaseModel):
     contracts: int = Field(1, ge=1, le=10_000)
     expiry: Optional[date] = None
     run: bool = False
+    at: Optional[str] = Field(None, max_length=32)
 
 
 def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
@@ -97,7 +98,7 @@ def create_app(sim_factory: Callable[[], Simulation]) -> FastAPI:
     def strategy(body: StrategyIn):
         with lock:
             sim = state["sim"]
-            batch = sim.open_strategy(body.name, body.contracts, body.expiry, body.run)
+            batch = sim.open_strategy(body.name, body.contracts, body.expiry, body.run, body.at)
             return {"batch": batch, "status": sim.status()}
 
     @app.post("/api/reset")

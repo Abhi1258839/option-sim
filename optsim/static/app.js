@@ -49,6 +49,12 @@ function stat(label, value, cls) {
 
 function renderStatus(s) {
   status = s;
+  // Entry times must be on or after the clock and on an hourly snapshot in the data.
+  const at = $("strat-at");
+  at.min = s.timestamp.slice(0, 16);
+  at.max = s.end.slice(0, 16);
+  if (at.value && at.value < at.min) at.value = "";
+
   const banner = $("banner");
   if (s.is_synthetic) {
     banner.hidden = false;
@@ -220,6 +226,7 @@ async function openStrategy(run) {
     contracts: parseInt($("strat-qty").value, 10),
     expiry: currentExpiry,
     run,
+    at: $("strat-at").value || null,
   };
   try {
     const r = await api("/api/strategy", body);

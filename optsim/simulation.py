@@ -130,11 +130,14 @@ class Simulation:
         return quote.price
 
     def _checkpoint(self):
-        return copy.deepcopy(self.books), dict(self.marks), len(self.fills)
+        return (copy.deepcopy(self.books), dict(self.marks), len(self.fills),
+                self.index, len(self.history), len(self.events))
 
     def _restore(self, checkpoint) -> None:
-        self.books, self.marks, n_fills = checkpoint
+        self.books, self.marks, n_fills, self.index, n_hist, n_events = checkpoint
         del self.fills[n_fills:]
+        del self.history[n_hist:]
+        del self.events[n_events:]
 
     def _leg(self, expiry: Optional[date], strike: float, option_type: str,
              side: str, qty: int, tag: str) -> dict:
@@ -204,12 +207,36 @@ class Simulation:
                        if datetime.combine(k[0], CLOSE_TIME) > snap.timestamp})
 
     def open_strategy(self, name: str, contracts: int = 1,
-                      expiry: Optional[date] = None, run: bool = False) -> dict:
-        """Open every leg of a strategy at this snapshot, as one batch under its own tag.
+                      expiry: Optional[date] = None, run: bool = False,
+                      at: Optional[str] = None) -> dict:
+        """Open every leg of a strategy as one batch under its own tag, or none of them.
 
-        With run=True the clock steps forward to the last leg's expiry, then any position
-        the batch still holds is settled at intrinsic value and reported.
+        at is an optional snapshot time such as 2025-01-10T09:00. The clock moves there
+        first (forward only), and the default is the current snapshot. With run=True the
+        clock then steps to the last leg's expiry, and anything the batch still holds is
+        settled at intrinsic value and reported.
         """
+        cp = self._checkpoint()
+        try:
+            return self._open_strategy(name, contracts, expiry, run, at)
+        except OrderError:
+            self._restore(cp)
+            raise
+
+    def _open_strategy(self, name: str, contracts: int, expiry: Optional[date],
+                       run: bool, at: Optional[str]) -> dict:
+        if at is not None:
+            try:
+                when = datetime.fromisoformat(at)
+            except ValueError:
+                raise OrderError("at must look like 2025-01-10T09:00")
+            if when < self.snapshot.timestamp:
+                raise OrderError("That time has already passed on the clock")
+            idx = self.dataset.index_at_or_after(when)
+            if idx is None or self.dataset.snapshots[idx].timestamp != when:
+                raise OrderError("No snapshot in the data at that time")
+            if idx > self.index:
+                self.step(idx - self.index)
         strat = STRATEGIES.get(name)
         if strat is None:
             raise OrderError(f"unknown strategy: {name}")

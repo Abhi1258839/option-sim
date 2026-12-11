@@ -72,7 +72,9 @@ The expanded synthetic file is committed, so the hosted app has data. The origin
   underlying, and a shares trade is entered as contracts too.
 - **Multi-leg strategies.** The "Multi-leg strategies" panel opens every leg of a
   strategy at the same snapshot, or none of them. Each batch gets its own tag, such as
-  `Iron condor #2`, so its numbers stay exact. "Open and run to expiry" steps the clock
+  `Iron condor #2`, so its numbers stay exact. The "Entry time" field opens the
+  strategy at any later hourly snapshot in the data, and the default is the current
+  one. The clock moves forward to that time first. "Open and run to expiry" steps the clock
   to the last leg's expiry. Anything still open then is settled at intrinsic value and
   reported. Results show trading gains, commissions and net P&L separately.
   Strategies: long and short call and put, protective put, collar, bull call, bear put,
